@@ -128,11 +128,19 @@ def render_invoice_pdf(invoice):
     pdf.drawCentredString(middle, top - box - 3 * mm, f'COD. {int(invoice.voucher_type):02d}')
 
     issuer_name = getattr(settings, 'ARCA_ISSUER_NAME', '') or 'Emisor'
-    pdf.setFont('Helvetica-Bold', 12)
+    name_width = middle - margin - 12 * mm
+    # Una razon social larga (sociedades) se achica para entrar completa en el encabezado.
+    for size, max_lines in ((12, 2), (10, 3), (8.5, 4)):
+        name_lines = _wrap(pdf, issuer_name, name_width, 'Helvetica-Bold', size)
+        if len(name_lines) <= max_lines:
+            break
+    name_lines = name_lines[:max_lines]
+    pdf.setFont('Helvetica-Bold', size)
     y = top - 9 * mm
-    for line in _wrap(pdf, issuer_name, middle - margin - 12 * mm, 'Helvetica-Bold', 12)[:2]:
+    for line in name_lines:
         pdf.drawString(margin + 4 * mm, y, line)
-        y -= 5 * mm
+        y -= size * 0.42 * mm
+    y -= 1 * mm
     pdf.setFont('Helvetica', 8.5)
     for line in [
         *(_wrap(pdf, getattr(settings, 'ARCA_ISSUER_ADDRESS', ''), middle - margin - 12 * mm, 'Helvetica', 8.5)[:2]),
