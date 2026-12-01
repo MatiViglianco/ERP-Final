@@ -16,6 +16,7 @@ import {
   IconButton,
   InputAdornment,
   LinearProgress,
+  MenuItem,
   Pagination,
   Stack,
   Table,
@@ -43,6 +44,8 @@ import { useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_BASE } from '../config'
 import useBranches from '../hooks/useBranches.js'
+import { TAX_ID_TYPES, VAT_CONDITIONS } from './billing/format'
+import WhatsappQueueDialog from './billing/WhatsappQueueDialog.jsx'
 
 const API_ACCOUNTS = `${API_BASE}/accounts/clients/`
 const API_ACCOUNT_DETAIL = (id) => `${API_BASE}/accounts/clients/${id}/`
@@ -196,6 +199,17 @@ const normalizePhoneDigits = (phone) => {
   return `54${digits}`
 }
 
+function fiscalFormFrom(client) {
+  return {
+    vat_condition: client?.vat_condition || 5,
+    tax_id_type: client?.tax_id_type || '',
+    tax_id: client?.tax_id || '',
+    business_name: client?.business_name || '',
+    fiscal_address: client?.fiscal_address || '',
+    email: client?.email || '',
+  }
+}
+
 function initials(name) {
   if (!name) return '?'
   const parts = name.split(/[\s,]+/).filter(Boolean)
@@ -230,7 +244,7 @@ export default function AccountsPage() {
   const [actionError, setActionError] = useState('')
 
   const [editDialogOpen, setEditDialogOpen] = useState(false)
-  const [editForm, setEditForm] = useState({ first_name: '', last_name: '', phone: '' })
+  const [editForm, setEditForm] = useState({ first_name: '', last_name: '', phone: '', ...fiscalFormFrom(null) })
   const [newClientDialogOpen, setNewClientDialogOpen] = useState(false)
   const [newClientForm, setNewClientForm] = useState({ first_name: '', last_name: '', phone: '' })
   const [newClientError, setNewClientError] = useState('')
@@ -257,6 +271,7 @@ export default function AccountsPage() {
   const [editDateForm, setEditDateForm] = useState({ id: null, date: '', original: 0 })
   const [editDateError, setEditDateError] = useState('')
   const [editDateLoading, setEditDateLoading] = useState(false)
+  const [whatsappQueueOpen, setWhatsappQueueOpen] = useState(false)
   const [whatsappLoadingId, setWhatsappLoadingId] = useState(null)
 
   useEffect(() => {
@@ -496,7 +511,9 @@ export default function AccountsPage() {
       first_name: selectedClient.first_name || '',
       last_name: selectedClient.last_name || '',
       phone: formatPhoneDisplay(selectedClient.phone || ''),
+      ...fiscalFormFrom(selectedClient),
     })
+    setActionError('')
     setEditDialogOpen(true)
   }
 
@@ -554,6 +571,8 @@ export default function AccountsPage() {
       const payload = {
         ...editForm,
         phone: formatPhoneDisplay(editForm.phone),
+        tax_id: editForm.tax_id_type ? editForm.tax_id : '',
+        email: editForm.email.trim(),
       }
       const resp = await authFetch(API_ACCOUNT_DETAIL(selectedId), {
         method: 'PATCH',
@@ -677,6 +696,43 @@ Total con recargo 10% (si pagas despues del 10): ${formatCurrency(totalWithSurch
 Recorda que despues del dia 10 se aplica un recargo del 10%, asi que sumale ese extra al total si corresponde.
 Avisanos cuando puedas cancelar o si necesitas ayuda.`
   }
+  // Fila de "Enviar a todos": clientes con deuda (de la sucursal elegida, si hay una).
+  const loadQueueClients = useCallback(async () => {
+    const rows = []
+    let offset = 0
+    let total = Infinity
+    while (offset < total) {
+      const params = new URLSearchParams({ ordering: 'debt', limit: '200', offset: String(offset) })
+      if (branchId) params.set('branch_id', branchId)
+      const resp = await authFetch(`${API_ACCOUNTS}?${params.toString()}`)
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(data.detail || 'No se pudieron cargar los clientes')
+      const page = data.results || []
+      total = data.count ?? page.length
+      page.forEach((client) => {
+        const debt = Number(branchId ? client.branch_total_debt : client.total_debt) || 0
+        if (debt > 0) rows.push({ ...client, debt })
+      })
+      // Vienen ordenados por deuda: al primer cliente sin deuda se termina la lista.
+      if (!page.length || page.some((client) => !(Number(branchId ? client.branch_total_debt : client.total_debt) > 0))) break
+      offset += page.length
+    }
+    return rows
+  }, [authFetch, branchId])
+
+  const prepareQueueMessage = useCallback(async (client) => {
+    const phoneDigits = normalizePhoneDigits(client.phone)
+    if (!phoneDigits) throw new Error('El número de WhatsApp no es válido.')
+    const params = new URLSearchParams({ limit: '500', offset: '0' })
+    if (branchId) params.set('branch_id', branchId)
+    const resp = await authFetch(`${API_ACCOUNT_DETAIL(client.id)}?${params.toString()}`)
+    const data = await resp.json()
+    if (!resp.ok) throw new Error(data.detail || 'No se pudo obtener el detalle para WhatsApp')
+    const pending = (data.transactions || []).filter((tx) => getRemainingValue(tx) > 0)
+    const message = buildWhatsappMessage(data.client || client, pending)
+    return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`
+  }, [authFetch, branchId]) // buildWhatsappMessage no usa estado, no hace falta como dependencia
+
 const handleWhatsappMessage = async (client) => {
     if (!client?.phone) return
     const phoneDigits = normalizePhoneDigits(client.phone)
@@ -992,6 +1048,15 @@ const handleWhatsappMessage = async (client) => {
                 <Button size="small" variant="contained" color="info" onClick={openStatsDialog} startIcon={<InsightsIcon />}>
                   Estadísticas
                 </Button>
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="success"
+                  onClick={() => setWhatsappQueueOpen(true)}
+                  startIcon={<WhatsAppIcon />}
+                >
+                  Enviar a todos
+                </Button>
                 <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={openNewClientDialog}>
                   Nuevo cliente
                 </Button>
@@ -1130,12 +1195,23 @@ const handleWhatsappMessage = async (client) => {
                   </Typography>
                 )}
                 {selectedClient && (
-                  <Chip
-                    size="small"
-                    label={selectedClient.status_label}
-                    color={clientStatusColors[selectedClient.status] || 'default'}
-                    sx={{ mt: 1 }}
-                  />
+                  <Typography variant="body2" color="text.secondary">
+                    {selectedClient.vat_condition_label}
+                    {selectedClient.tax_id ? ` · ${selectedClient.tax_id_type === 'dni' ? 'DNI' : 'CUIT'} ${selectedClient.tax_id}` : ''}
+                    {selectedClient.email ? ` · ${selectedClient.email}` : ''}
+                  </Typography>
+                )}
+                {selectedClient && (
+                  <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+                    <Chip
+                      size="small"
+                      label={selectedClient.status_label}
+                      color={clientStatusColors[selectedClient.status] || 'default'}
+                    />
+                    {selectedClient.invoice_letter && (
+                      <Chip size="small" variant="outlined" label={`Factura ${selectedClient.invoice_letter}`} />
+                    )}
+                  </Stack>
                 )}
               </Box>
               <Stack direction="row" spacing={1}>
@@ -1755,6 +1831,13 @@ const handleWhatsappMessage = async (client) => {
         </DialogContent>
       </Dialog>
 
+      <WhatsappQueueDialog
+        open={whatsappQueueOpen}
+        onClose={() => setWhatsappQueueOpen(false)}
+        loadClients={loadQueueClients}
+        prepareMessage={prepareQueueMessage}
+      />
+
       <Dialog
         open={newClientDialogOpen}
         onClose={closeNewClientDialog}
@@ -1866,6 +1949,63 @@ const handleWhatsappMessage = async (client) => {
               Original: {selectedClient?.phone ? formatPhoneDisplay(selectedClient.phone) : 'â€”'}
             </Typography>
           </Box>
+          <Divider sx={{ my: 0.5 }} />
+          <Typography variant="subtitle2" fontWeight={700}>
+            Datos para facturar
+            <Typography component="span" variant="caption" color="text.secondary" sx={{ ml: 1 }}>
+              Le corresponde Factura {VAT_CONDITIONS.find((item) => item.value === Number(editForm.vat_condition))?.letter || 'B'}
+            </Typography>
+          </Typography>
+          <TextField
+            select
+            fullWidth
+            label="Condición frente al IVA"
+            value={editForm.vat_condition}
+            onChange={(e) => setEditForm((prev) => ({ ...prev, vat_condition: e.target.value }))}
+          >
+            {VAT_CONDITIONS.map((item) => (
+              <MenuItem key={item.value} value={item.value}>{item.label} (Factura {item.letter})</MenuItem>
+            ))}
+          </TextField>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+            <TextField
+              select
+              label="Documento"
+              value={editForm.tax_id_type}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, tax_id_type: e.target.value }))}
+              sx={{ minWidth: 150 }}
+            >
+              {TAX_ID_TYPES.map((item) => <MenuItem key={item.value || 'none'} value={item.value}>{item.label}</MenuItem>)}
+            </TextField>
+            <TextField
+              fullWidth
+              label={editForm.tax_id_type === 'dni' ? 'DNI' : 'CUIT'}
+              value={editForm.tax_id}
+              onChange={(e) => setEditForm((prev) => ({ ...prev, tax_id: e.target.value }))}
+              placeholder={editForm.tax_id_type === 'dni' ? '12345678' : '30-12345678-9'}
+              disabled={!editForm.tax_id_type}
+            />
+          </Stack>
+          <TextField
+            fullWidth
+            label="Razón social (si es distinta del nombre)"
+            value={editForm.business_name}
+            onChange={(e) => setEditForm((prev) => ({ ...prev, business_name: e.target.value }))}
+          />
+          <TextField
+            fullWidth
+            label="Domicilio fiscal"
+            value={editForm.fiscal_address}
+            onChange={(e) => setEditForm((prev) => ({ ...prev, fiscal_address: e.target.value }))}
+          />
+          <TextField
+            fullWidth
+            type="email"
+            label="Correo para enviar facturas"
+            value={editForm.email}
+            onChange={(e) => setEditForm((prev) => ({ ...prev, email: e.target.value }))}
+          />
+          {actionError && editDialogOpen && <Alert severity="error">{actionError}</Alert>}
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 3 }}>
           <Button onClick={() => setEditDialogOpen(false)} sx={{ color: '#b0b0b0' }}>

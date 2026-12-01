@@ -1,10 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import {
+  Alert,
   Autocomplete,
   Box,
   Button,
   Checkbox,
   Chip,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   FormControl,
   InputLabel,
   LinearProgress,
@@ -22,14 +28,15 @@ import {
 } from '@mui/material'
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong'
 import { API_BASE } from '../../config'
-import { formatCurrency, formatDate, formatVoucher, statusColor } from './format'
+import { VAT_RATES, formatCurrency, formatDate, formatVoucher, isRealVoucher, statusColor } from './format'
+import InvoiceSendActions from './InvoiceSendActions.jsx'
 
 const API_ACCOUNTS = `${API_BASE}/accounts/clients/`
 const API_ACCOUNT_PREVIEW = (id) => `${API_BASE}/billing/accounts/${id}/preview/`
 const API_ACCOUNT_INVOICE = (id) => `${API_BASE}/billing/accounts/${id}/invoices/`
 
 export default function AccountInvoicePanel({
-  authFetch, branches, branchId, onBranchChange, totalDebt, onDone, notify, busy, setBusy,
+  authFetch, arcaStatus, branches, branchId, onBranchChange, totalDebt, onDone, notify, busy, setBusy,
 }) {
   const [clients, setClients] = useState([])
   const [client, setClient] = useState(null)
@@ -37,6 +44,8 @@ export default function AccountInvoicePanel({
   const [selectedTx, setSelectedTx] = useState(new Set())
   const [loading, setLoading] = useState(false)
   const [lastInvoice, setLastInvoice] = useState(null)
+  const [vatRate, setVatRate] = useState('10.5')
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const needsBranch = branches.length > 1 && !branchId
 
   const loadClients = useCallback(async () => {
@@ -106,19 +115,32 @@ export default function AccountInvoicePanel({
     setSelectedTx(new Set())
   }
 
+  const plan = preview?.invoice_plan
+  const planProblems = plan?.problems || []
+
   const createInvoice = async () => {
+    setConfirmOpen(false)
     if (!client || selectedTx.size === 0 || (branches.length > 0 && !branchId)) return
     setBusy(true)
     try {
       const resp = await authFetch(API_ACCOUNT_INVOICE(client.id), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ transaction_ids: Array.from(selectedTx), authorize: true, branch_id: branchId || null }),
+        body: JSON.stringify({
+          transaction_ids: Array.from(selectedTx),
+          authorize: true,
+          branch_id: branchId || null,
+          vat_rate: vatRate,
+        }),
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.detail || 'No se pudo crear la factura')
       setLastInvoice(data)
-      notify('success', `Factura creada por ${formatCurrency(data.total_amount)}. Estado: ${data.status_label}`)
+      if (data.status === 'authorized') {
+        notify('success', `${formatVoucher(data)} autorizada por ${formatCurrency(data.total_amount)}`)
+      } else {
+        notify('error', `La factura quedo ${data.status_label.toLowerCase()}: ${data.error_message || 'revisala en Comprobantes'}`)
+      }
       await Promise.all([onDone(), loadPreview(client)])
     } catch (err) {
       notify('error', err.message)
@@ -175,15 +197,40 @@ export default function AccountInvoicePanel({
                 {preview.branch?.name ? `${preview.branch.name} - ` : ''}Pendiente para facturar: {formatCurrency(preview.total_pending_to_invoice)}
               </Typography>
             </Box>
-            <Button
-              variant="contained"
-              startIcon={<ReceiptLongIcon />}
-              disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId)}
-              onClick={createInvoice}
-            >
-              Facturar {formatCurrency(selectedTotal)}
-            </Button>
+            <Stack direction="row" spacing={1.5} alignItems="center">
+              <FormControl size="small" sx={{ minWidth: 130 }}>
+                <InputLabel id="account-vat-rate">Alicuota</InputLabel>
+                <Select labelId="account-vat-rate" label="Alicuota" value={vatRate} onChange={(event) => setVatRate(event.target.value)}>
+                  {VAT_RATES.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
+                </Select>
+              </FormControl>
+              <Button
+                variant="contained"
+                startIcon={<ReceiptLongIcon />}
+                disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId) || planProblems.length > 0}
+                onClick={() => setConfirmOpen(true)}
+              >
+                Factura {plan?.letter || ''} por {formatCurrency(selectedTotal)}
+              </Button>
+            </Stack>
           </Stack>
+          {plan && (
+            <Paper variant="outlined" sx={{ p: 1.5 }}>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} flexWrap="wrap" useFlexGap>
+                <Chip size="small" color="primary" label={`Factura ${plan.letter} · Punto de venta ${plan.point_of_sale}`} />
+                <Typography variant="body2">
+                  {plan.receiver.name || preview.client.name}
+                  {plan.receiver.doc_number_label ? ` · ${plan.receiver.doc_type_label} ${plan.receiver.doc_number_label}` : ''}
+                  {` · ${plan.receiver.vat_condition_label}`}
+                </Typography>
+              </Stack>
+              {planProblems.length > 0 && (
+                <Alert severity="warning" sx={{ mt: 1.5 }}>
+                  {planProblems.join('. ')}. Cargalos en Cuenta corriente, editando el cliente.
+                </Alert>
+              )}
+            </Paper>
+          )}
           <Table size="small" aria-label="Movimientos pendientes de facturar">
             <TableHead>
               <TableRow>
@@ -236,15 +283,42 @@ export default function AccountInvoicePanel({
             <TableBody>
               <TableRow>
                 <TableCell>{formatVoucher(lastInvoice)}</TableCell>
-                <TableCell>{lastInvoice.client_name || '-'}</TableCell>
+                <TableCell>{lastInvoice.receiver?.name || lastInvoice.client_name || '-'}</TableCell>
                 <TableCell>{lastInvoice.branch?.name || '-'}</TableCell>
                 <TableCell><Chip size="small" color={statusColor(lastInvoice.status)} label={lastInvoice.status_label} /></TableCell>
                 <TableCell align="right">{formatCurrency(lastInvoice.total_amount)}</TableCell>
               </TableRow>
             </TableBody>
           </Table>
+          <Box sx={{ mt: 1.5 }}>
+            <InvoiceSendActions
+              invoice={lastInvoice}
+              authFetch={authFetch}
+              notify={notify}
+              onSent={(updated) => updated && setLastInvoice(updated)}
+            />
+          </Box>
         </Paper>
       )}
+
+      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)}>
+        <DialogTitle>Confirmar Factura {plan?.letter}</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            Se va a emitir una Factura {plan?.letter} en el punto de venta {plan?.point_of_sale} a{' '}
+            {plan?.receiver?.name || preview?.client?.name}
+            {plan?.receiver?.doc_number_label ? ` (${plan.receiver.doc_type_label} ${plan.receiver.doc_number_label})` : ''}{' '}
+            por {formatCurrency(selectedTotal)} con {vatRate.replace('.', ',')}% de IVA incluido.
+            {isRealVoucher(arcaStatus)
+              ? ' Es un comprobante real: una vez autorizado solo se anula con nota de credito.'
+              : ' Ambiente de prueba: el comprobante no tiene validez fiscal.'}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirmOpen(false)}>Cancelar</Button>
+          <Button variant="contained" onClick={createInvoice}>Emitir</Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   )
 }

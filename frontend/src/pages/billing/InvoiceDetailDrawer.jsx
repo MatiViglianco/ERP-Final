@@ -35,8 +35,9 @@ import {
   isRealVoucher,
   statusColor,
 } from './format'
+import InvoiceSendActions from './InvoiceSendActions.jsx'
 
-const API_INVOICE = (id) => `${API_BASE}/billing/invoices/${id}/`
+const API_INVOICE =(id) => `${API_BASE}/billing/invoices/${id}/`
 const API_INVOICE_AUTHORIZE = (id) => `${API_BASE}/billing/invoices/${id}/authorize/`
 const API_INVOICE_CREDIT_NOTE = (id) => `${API_BASE}/billing/invoices/${id}/credit-note/`
 
@@ -166,7 +167,15 @@ export default function InvoiceDetailDrawer({ invoiceId, onClose, authFetch, arc
                   <Typography variant="body2">{formatDate(invoice.issue_date)}</Typography>
                 </DetailRow>
                 <DetailRow label="Receptor">
-                  <Typography variant="body2">{invoiceClientLabel(invoice)}</Typography>
+                  <Typography variant="body2">{invoice.receiver?.name || invoiceClientLabel(invoice)}</Typography>
+                  {invoice.receiver?.doc_number_label && (
+                    <Typography variant="caption" color="text.secondary" component="div">
+                      {invoice.receiver.doc_type_label} {invoice.receiver.doc_number_label}
+                    </Typography>
+                  )}
+                  <Typography variant="caption" color="text.secondary" component="div">
+                    {invoice.receiver?.vat_condition_label}
+                  </Typography>
                 </DetailRow>
                 <DetailRow label="Sucursal">
                   <Typography variant="body2">{invoice.branch?.name || '-'}</Typography>
@@ -219,6 +228,24 @@ export default function InvoiceDetailDrawer({ invoiceId, onClose, authFetch, arc
                 </Table>
               )}
 
+              {invoice.cae && (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ mb: 1 }}>Enviar al cliente</Typography>
+                  <InvoiceSendActions
+                    invoice={invoice}
+                    authFetch={authFetch}
+                    notify={notify}
+                    onSent={(updated) => updated && setInvoice(updated)}
+                  />
+                  {invoice.sent?.length > 0 && (
+                    <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+                      Último envío: {invoice.sent[invoice.sent.length - 1].channel === 'email' ? 'correo a ' : 'WhatsApp a '}
+                      {invoice.sent[invoice.sent.length - 1].to} el {formatDate(invoice.sent[invoice.sent.length - 1].at)}
+                    </Typography>
+                  )}
+                </Box>
+              )}
+
               <Box sx={{ flexGrow: 1 }} />
 
               <Stack direction="row" spacing={1} justifyContent="flex-end">
@@ -256,6 +283,7 @@ export default function InvoiceDetailDrawer({ invoiceId, onClose, authFetch, arc
                 ? ' Es un comprobante real ante ARCA y no se puede deshacer.'
                 : ' Ambiente de prueba: el comprobante no tiene validez fiscal.'}
               {invoice?.source === 'getnet' ? ' El cupon vuelve a quedar disponible para facturar.' : ''}
+              {invoice?.source === 'account' ? ' Los movimientos de cuenta corriente vuelven a quedar disponibles para facturar.' : ''}
             </DialogContentText>
             <TextField
               label="Motivo (opcional)"

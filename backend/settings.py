@@ -177,7 +177,6 @@ ARCA_CERT_PATH = os.environ.get("ARCA_CERT_PATH", "")
 ARCA_KEY_PATH = os.environ.get("ARCA_KEY_PATH", "")
 ARCA_HTTP_TIMEOUT = int(os.environ.get("ARCA_HTTP_TIMEOUT", "30") or "30")
 ARCA_DEFAULT_POINT_OF_SALE = int(os.environ.get("ARCA_DEFAULT_POINT_OF_SALE", "0") or "0")
-ARCA_DEFAULT_VOUCHER_TYPE = int(os.environ.get("ARCA_DEFAULT_VOUCHER_TYPE", "0") or "0")
 # Cupones de posnet (Getnet) se facturan como Factura B (6) a consumidor final,
 # con el IVA incluido en el importe cobrado.
 ARCA_GETNET_VOUCHER_TYPE = int(os.environ.get("ARCA_GETNET_VOUCHER_TYPE", "6") or "6")
@@ -189,6 +188,32 @@ ARCA_ANONYMOUS_CONSUMER_LIMIT = os.environ.get("ARCA_ANONYMOUS_CONSUMER_LIMIT", 
 ARCA_AUTO_RETRY_SECONDS = int(os.environ.get("ARCA_AUTO_RETRY_SECONDS", "120") or "0")
 # Facturas mas viejas que esto no se reintentan solas: se revisan a mano.
 ARCA_AUTO_RETRY_MAX_AGE_DAYS = int(os.environ.get("ARCA_AUTO_RETRY_MAX_AGE_DAYS", "10") or "10")
+# Punto de venta para facturar a clientes de cuenta corriente (Factura A o B segun
+# la condicion de IVA del cliente). Si no se configura, usa el punto de venta general.
+ARCA_ACCOUNT_POINT_OF_SALE = int(
+    os.environ.get("ARCA_ACCOUNT_POINT_OF_SALE", "") or ARCA_DEFAULT_POINT_OF_SALE or 0
+)
+# Datos del emisor que se imprimen en el PDF de la factura.
+ARCA_ISSUER_NAME = os.environ.get("ARCA_ISSUER_NAME", "")
+ARCA_ISSUER_ADDRESS = os.environ.get("ARCA_ISSUER_ADDRESS", "")
+ARCA_ISSUER_VAT_CONDITION = os.environ.get("ARCA_ISSUER_VAT_CONDITION", "IVA Responsable Inscripto")
+ARCA_ISSUER_GROSS_INCOME = os.environ.get("ARCA_ISSUER_GROSS_INCOME", "")
+ARCA_ISSUER_START_DATE = os.environ.get("ARCA_ISSUER_START_DATE", "")
+# Direccion publica de la API, para los links de PDF que se mandan por WhatsApp.
+PUBLIC_API_BASE_URL = os.environ.get("PUBLIC_API_BASE_URL", "").rstrip("/")
+
+# Correo saliente (facturas). Con Gmail: EMAIL_HOST=smtp.gmail.com, puerto 587,
+# EMAIL_HOST_USER = la casilla y EMAIL_HOST_PASSWORD = una contrasena de aplicacion.
+EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "")
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "587") or "587")
+EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "True").lower() in {"1", "true", "yes"}
+EMAIL_USE_SSL = os.environ.get("EMAIL_USE_SSL", "False").lower() in {"1", "true", "yes"}
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT", "20") or "20")
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "") or EMAIL_HOST_USER or "webmaster@localhost"
+INVOICE_EMAIL_REPLY_TO = os.environ.get("INVOICE_EMAIL_REPLY_TO", "")
 GETNET_WEBHOOK_SECRET = os.environ.get("GETNET_WEBHOOK_SECRET", "")
 
 # Logging a stdout para que los errores (p. ej. fallas del OCR) queden visibles

@@ -10,6 +10,13 @@ from django.db import transaction as db_transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 
+from .fiscal_receivers import (
+    client_receiver,
+    receiver_payload,
+    receiver_problems,
+    voucher_letter,
+    voucher_type_for_condition,
+)
 from .models import (
     AccountClient,
     AccountTransaction,
@@ -86,6 +93,10 @@ def invoice_payload(invoice, include_lines=True):
         'cae_due_date': invoice.cae_due_date.isoformat() if invoice.cae_due_date else None,
         'external_reference': invoice.external_reference,
         'is_credit_note': invoice.voucher_type in {3, 8, 13},
+        'letter': voucher_letter(invoice.voucher_type),
+        'receiver': receiver_payload((invoice.meta or {}).get('receiver')),
+        'vat_rate': (invoice.meta or {}).get('vat_rate') or '',
+        'sent': (invoice.meta or {}).get('sent') or [],
         'cancels_id': str(invoice.cancels_id) if invoice.cancels_id else None,
         'cancelled_by_voucher': (invoice.meta or {}).get('cancelled_voucher', ''),
         'cancels_voucher': (invoice.meta or {}).get('cancels_voucher', ''),
@@ -161,6 +172,7 @@ def account_invoice_preview(client, branch=None):
             'external_id': client.external_id,
             'total_debt': float(client.total_debt or 0),
         },
+        'invoice_plan': account_invoice_plan(client),
         'branch': {
             'id': branch.id,
             'name': branch.name,
@@ -189,13 +201,33 @@ def _default_point_of_sale():
     return int(getattr(settings, 'ARCA_DEFAULT_POINT_OF_SALE', 0) or 0)
 
 
-def _default_voucher_type():
-    return int(getattr(settings, 'ARCA_DEFAULT_VOUCHER_TYPE', 0) or 0)
+def account_point_of_sale():
+    """Punto de venta de las facturas a clientes de cuenta corriente."""
+    return int(getattr(settings, 'ARCA_ACCOUNT_POINT_OF_SALE', 0) or 0) or _default_point_of_sale()
 
 
-def create_account_invoice(client, transaction_ids, authorize=False, created_by=None, branch=None):
+def account_invoice_plan(client):
+    """Que comprobante le corresponde al cliente y que le falta para emitirlo."""
+    receiver = client_receiver(client)
+    voucher_type = voucher_type_for_condition(receiver['vat_condition'])
+    return {
+        'point_of_sale': account_point_of_sale(),
+        'voucher_type': voucher_type,
+        'letter': voucher_letter(voucher_type),
+        'receiver': receiver_payload(receiver),
+        'problems': receiver_problems(receiver, voucher_type),
+    }
+
+
+def create_account_invoice(client, transaction_ids, authorize=False, created_by=None, branch=None, vat_rate=None):
     if not transaction_ids:
         raise FiscalError('Selecciona al menos un movimiento para facturar')
+    rate = parse_vat_rate(vat_rate)
+    receiver = client_receiver(client)
+    voucher_type = voucher_type_for_condition(receiver['vat_condition'])
+    problems = receiver_problems(receiver, voucher_type)
+    if problems:
+        raise FiscalError('Completa los datos fiscales del cliente: ' + '; '.join(problems))
 
     with db_transaction.atomic():
         txs = list(
@@ -225,14 +257,16 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
             branch=invoice_branch,
             source=Invoice.Source.ACCOUNT,
             status=Invoice.Status.DRAFT,
-            point_of_sale=_default_point_of_sale(),
-            voucher_type=_default_voucher_type(),
+            point_of_sale=account_point_of_sale(),
+            voucher_type=voucher_type,
             net_amount=total,
             total_amount=total,
             idempotency_key=f"account:{client.id}:{uuid4().hex}",
             meta={
                 'created_by': getattr(created_by, 'username', '') if created_by else '',
                 'branch_id': invoice_branch.id if invoice_branch else None,
+                'vat_rate': str(rate),
+                'receiver': receiver,
             },
         )
 
@@ -254,8 +288,18 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
         InvoiceLine.objects.bulk_create(lines)
         InvoiceAccountTransaction.objects.bulk_create(links)
 
-        if authorize:
-            invoice = authorize_invoice(invoice)
+    if not authorize:
+        return invoice
+    # Se autoriza con la factura ya guardada: si ARCA emite el CAE y despues falla la
+    # red, el intento queda registrado y el reintento lo recupera en lugar de duplicarlo.
+    try:
+        return authorize_invoice(invoice)
+    except FiscalError as exc:
+        invoice.refresh_from_db()
+        if invoice.status == Invoice.Status.DRAFT:
+            invoice.status = Invoice.Status.ERROR
+            invoice.error_message = str(exc)
+            invoice.save(update_fields=['status', 'error_message', 'updated_at'])
         return invoice
 
 
@@ -378,8 +422,10 @@ def create_credit_note(invoice_id, reason='', created_by=None):
                 'reason': reason,
                 'cancels_voucher': _format_voucher(original),
             }
-            if (original.meta or {}).get('vat_rate'):
-                meta['vat_rate'] = original.meta['vat_rate']
+            for key in ('vat_rate', 'receiver'):
+                # La nota de credito va al mismo receptor y con la misma alicuota.
+                if (original.meta or {}).get(key):
+                    meta[key] = original.meta[key]
             credit_note = Invoice.objects.create(
                 client=original.client,
                 branch=original.branch,
@@ -442,8 +488,9 @@ def finalize_credit_note(credit_note, reason=''):
         original.status = Invoice.Status.CANCELLED
         original.meta = meta
         original.save(update_fields=['status', 'meta', 'updated_at'])
-        # Los cupones vuelven a estar disponibles para facturar.
+        # Los cupones y los movimientos de cuenta corriente vuelven a estar disponibles para facturar.
         Payment.objects.filter(invoice=original).update(invoice=None)
+        InvoiceAccountTransaction.objects.filter(invoice=original).delete()
     return original
 
 

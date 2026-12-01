@@ -19,6 +19,24 @@ export const PAYMENT_SOURCES = [
   { value: 'manual', label: 'Manual' },
 ]
 
+// Condicion frente al IVA del receptor (codigos de ARCA) y la letra que le corresponde.
+export const VAT_CONDITIONS = [
+  { value: 5, label: 'Consumidor Final', letter: 'B' },
+  { value: 1, label: 'IVA Responsable Inscripto', letter: 'A' },
+  { value: 6, label: 'Responsable Monotributo', letter: 'A' },
+  { value: 13, label: 'Monotributista Social', letter: 'A' },
+  { value: 16, label: 'Monotributo Trabajador Independiente Promovido', letter: 'A' },
+  { value: 4, label: 'IVA Sujeto Exento', letter: 'B' },
+  { value: 15, label: 'IVA No Alcanzado', letter: 'B' },
+  { value: 7, label: 'Sujeto No Categorizado', letter: 'B' },
+]
+
+export const TAX_ID_TYPES = [
+  { value: '', label: 'Sin documento' },
+  { value: 'cuit', label: 'CUIT/CUIL' },
+  { value: 'dni', label: 'DNI' },
+]
+
 export const INVOICE_STATUSES = [
   { value: 'authorized', label: 'Autorizada' },
   { value: 'cancelled', label: 'Anulada' },
