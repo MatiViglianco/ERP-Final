@@ -10,6 +10,16 @@ from django.db import transaction as db_transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 
+from .invoice_dates import (
+    ADJUST,
+    STRICT,
+    IssueDateError,
+    issue_date_limits,
+    limits_reason,
+    parse_requested_date,
+    request_date,
+    resolve_issue_date,
+)
 from .fiscal_receivers import (
     client_receiver,
     receiver_payload,
@@ -96,6 +106,7 @@ def invoice_payload(invoice, include_lines=True):
         'letter': voucher_letter(invoice.voucher_type),
         'receiver': receiver_payload((invoice.meta or {}).get('receiver')),
         'vat_rate': (invoice.meta or {}).get('vat_rate') or '',
+        'requested_issue_date': (invoice.meta or {}).get('requested_issue_date') or None,
         'sent': (invoice.meta or {}).get('sent') or [],
         'cancels_id': str(invoice.cancels_id) if invoice.cancels_id else None,
         'cancelled_by_voucher': (invoice.meta or {}).get('cancelled_voucher', ''),
@@ -219,7 +230,8 @@ def account_invoice_plan(client):
     }
 
 
-def create_account_invoice(client, transaction_ids, authorize=False, created_by=None, branch=None, vat_rate=None):
+def create_account_invoice(client, transaction_ids, authorize=False, created_by=None, branch=None, vat_rate=None,
+                           issue_date=None):
     if not transaction_ids:
         raise FiscalError('Selecciona al menos un movimiento para facturar')
     rate = parse_vat_rate(vat_rate)
@@ -228,6 +240,7 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
     problems = receiver_problems(receiver, voucher_type)
     if problems:
         raise FiscalError('Completa los datos fiscales del cliente: ' + '; '.join(problems))
+    requested = strict_requested_date(issue_date, account_point_of_sale(), voucher_type)
 
     with db_transaction.atomic():
         txs = list(
@@ -257,17 +270,18 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
             branch=invoice_branch,
             source=Invoice.Source.ACCOUNT,
             status=Invoice.Status.DRAFT,
+            issue_date=requested or timezone.localdate(),
             point_of_sale=account_point_of_sale(),
             voucher_type=voucher_type,
             net_amount=total,
             total_amount=total,
             idempotency_key=f"account:{client.id}:{uuid4().hex}",
-            meta={
+            meta=request_date({
                 'created_by': getattr(created_by, 'username', '') if created_by else '',
                 'branch_id': invoice_branch.id if invoice_branch else None,
                 'vat_rate': str(rate),
                 'receiver': receiver,
-            },
+            }, requested, STRICT),
         )
 
         lines = []
@@ -350,6 +364,11 @@ def _authorize_invoice(invoice):
         locked = Invoice.objects.select_for_update().get(pk=invoice.pk)
         if locked.status == Invoice.Status.AUTHORIZED:
             return locked
+        try:
+            # Mismas reglas de fecha que ARCA, contra los comprobantes simulados.
+            locked.issue_date = resolve_issue_date(locked)
+        except IssueDateError as exc:
+            raise FiscalError(str(exc)) from exc
         locked.voucher_number = _next_mock_voucher_number(locked)
         vat_rate = (locked.meta or {}).get('vat_rate')
         if vat_rate:
@@ -375,6 +394,7 @@ def _authorize_invoice(invoice):
             'provider_result',
             'net_amount',
             'vat_amount',
+            'issue_date',
             'updated_at',
         ])
         return locked
@@ -578,7 +598,36 @@ def _getnet_line_description(payment):
     return ' - '.join(parts)[:255]
 
 
-def _getnet_invoice_for_payment(payment_id, vat_rate, created_by):
+def strict_requested_date(value, point_of_sale, voucher_type):
+    """Valida antes de emitir una fecha hacia atras elegida a mano. None = hoy."""
+    try:
+        requested = parse_requested_date(value)
+    except IssueDateError as exc:
+        raise FiscalError(str(exc)) from exc
+    if requested is None:
+        return None
+    from .arca_client import ArcaError
+
+    try:
+        limits = issue_date_limits(point_of_sale, voucher_type)
+    except ArcaError as exc:
+        raise FiscalError(f'No se pudo consultar en ARCA la fecha permitida: {exc}') from exc
+    if requested < limits['min_date']:
+        raise FiscalError(
+            f"ARCA no permite facturar con fecha {requested.strftime('%d/%m/%Y')}: la mas antigua posible es "
+            f"el {limits['min_date'].strftime('%d/%m/%Y')} ({limits_reason(limits)})"
+        )
+    return requested
+
+
+def _coupon_requested_date(payment, date_mode):
+    """Con date_mode='coupon' se pide la fecha de la venta (ARCA la corre si es muy vieja)."""
+    if date_mode != 'coupon' or not payment.date or payment.date >= timezone.localdate():
+        return None
+    return payment.date
+
+
+def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='today'):
     """Crea (o reutiliza si fallo antes) la factura de un cupon. Bloquea el cupon."""
     with db_transaction.atomic():
         payment = (
@@ -596,10 +645,11 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by):
             raise FiscalError('El cupon ya esta facturado')
         if invoice and invoice.status not in GETNET_RETRYABLE_INVOICE_STATUSES:
             raise FiscalError('El cupon tiene una factura anulada; revisala antes de volver a facturar')
+        requested = _coupon_requested_date(payment, date_mode)
         if invoice:
             meta = dict(invoice.meta or {})
             meta['vat_rate'] = str(vat_rate)
-            invoice.meta = meta
+            invoice.meta = request_date(meta, requested, ADJUST)
             invoice.save(update_fields=['meta', 'updated_at'])
             return invoice
 
@@ -607,6 +657,7 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by):
             branch=payment.branch,
             source=Invoice.Source.GETNET,
             status=Invoice.Status.DRAFT,
+            issue_date=requested or timezone.localdate(),
             point_of_sale=_default_point_of_sale(),
             voucher_type=int(getattr(settings, 'ARCA_GETNET_VOUCHER_TYPE', 6) or 6),
             total_amount=payment.amount,
@@ -614,11 +665,11 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by):
             external_reference=payment.external_id[:128],
             # Un cupon puede volver a facturarse si su factura anterior se anulo.
             idempotency_key=f'getnet-invoice:{payment.id}:{uuid4().hex[:12]}',
-            meta={
+            meta=request_date({
                 'created_by': getattr(created_by, 'username', '') if created_by else '',
                 'payment_id': str(payment.id),
                 'vat_rate': str(vat_rate),
-            },
+            }, requested, ADJUST),
         )
         InvoiceLine.objects.create(
             invoice=invoice,
@@ -632,12 +683,18 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by):
         return invoice
 
 
-def create_getnet_invoices(payment_ids, vat_rate=None, created_by=None):
-    """Emite una factura B a consumidor final por cada cupon. Devuelve el resultado de cada uno."""
+def create_getnet_invoices(payment_ids, vat_rate=None, created_by=None, date_mode='today'):
+    """Emite una factura B a consumidor final por cada cupon. Devuelve el resultado de cada uno.
+
+    ``date_mode='coupon'`` factura con la fecha de cada venta; si ARCA ya no la acepta
+    (mas de 5 dias o anterior a la ultima factura), usa la fecha mas antigua permitida.
+    """
     if not payment_ids:
         raise FiscalError('Selecciona al menos un cupon para facturar')
     if len(payment_ids) > 200:
         raise FiscalError('Se pueden facturar hasta 200 cupones por vez')
+    if date_mode not in ('today', 'coupon'):
+        raise FiscalError('Modo de fecha invalido')
     rate = parse_vat_rate(vat_rate)
     # Se emiten en orden cronologico para que la numeracion siga el orden de las ventas.
     ordered_ids = [
@@ -656,7 +713,7 @@ def create_getnet_invoices(payment_ids, vat_rate=None, created_by=None):
     for payment_id in ordered_ids:
         entry = {'payment_id': str(payment_id), 'ok': False, 'detail': '', 'invoice': None}
         try:
-            invoice = _getnet_invoice_for_payment(payment_id, rate, created_by)
+            invoice = _getnet_invoice_for_payment(payment_id, rate, created_by, date_mode)
             invoice = authorize_invoice(invoice)
             entry['ok'] = True
             entry['detail'] = 'Factura autorizada'
@@ -677,7 +734,7 @@ def create_getnet_invoices(payment_ids, vat_rate=None, created_by=None):
 MAX_MANUAL_INVOICES_PER_REQUEST = 100
 
 
-def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None):
+def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None, issue_date=None):
     """Emite una Factura B a consumidor final por cada importe cargado a mano.
 
     Sirve para ventas que no pasaron por el posnet (efectivo, transferencia).
@@ -699,6 +756,7 @@ def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None):
         parsed.append((amount, description))
 
     voucher_type = int(getattr(settings, 'ARCA_GETNET_VOUCHER_TYPE', 6) or 6)
+    requested = strict_requested_date(issue_date, _default_point_of_sale(), voucher_type)
     username = getattr(created_by, 'username', '') if created_by else ''
     results = []
     for index, (amount, description) in enumerate(parsed, start=1):
@@ -708,12 +766,17 @@ def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None):
                 branch=branch,
                 source=Invoice.Source.MANUAL,
                 status=Invoice.Status.DRAFT,
+                issue_date=requested or timezone.localdate(),
                 point_of_sale=_default_point_of_sale(),
                 voucher_type=voucher_type,
                 total_amount=amount,
                 net_amount=amount,
                 idempotency_key=f'manual-invoice:{uuid4().hex}',
-                meta={'created_by': username, 'vat_rate': str(rate), 'description': description},
+                meta=request_date(
+                    {'created_by': username, 'vat_rate': str(rate), 'description': description},
+                    requested,
+                    STRICT,
+                ),
             )
             InvoiceLine.objects.create(
                 invoice=invoice,

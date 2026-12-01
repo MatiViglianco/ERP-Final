@@ -74,8 +74,11 @@ export function formatDate(value) {
   return day && month && year ? `${day}/${month}/${year}` : String(value)
 }
 
+// Fecha local (no UTC: en Argentina despues de las 21 la fecha UTC ya es la de manana).
 export function currentIsoDate() {
-  return new Date().toISOString().split('T')[0]
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 export function isCreditNote(invoice) {

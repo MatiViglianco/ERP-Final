@@ -15,6 +15,7 @@ from .arca_services import arca_status
 from .getnet_services import GetnetImportError, import_getnet_csv, terminal_payload
 from .fiscal_services import (
     FiscalError,
+    _default_point_of_sale,
     account_invoice_preview,
     authorize_invoice,
     billing_summary,
@@ -30,6 +31,7 @@ from .fiscal_services import (
     payment_payload,
     process_getnet_webhook,
 )
+from .invoice_dates import BACKDATE_DAYS, issue_date_limits, limits_payload, limits_reason
 from .invoice_delivery import DeliveryError, send_invoice_email, whatsapp_share
 from .invoice_pdf import invoice_from_public_token, pdf_filename, render_invoice_pdf
 from .models import AccountClient, Branch, GetnetTerminal, Invoice, Payment
@@ -212,6 +214,7 @@ def getnet_invoices_create(request):
             [str(payment_id) for payment_id in payment_ids],
             vat_rate=request.data.get('vat_rate'),
             created_by=request.user,
+            date_mode=(request.data.get('date_mode') or 'today'),
         )
     except FiscalError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -240,6 +243,7 @@ def manual_invoices_create(request):
             vat_rate=request.data.get('vat_rate'),
             branch=branch,
             created_by=request.user,
+            issue_date=request.data.get('issue_date'),
         )
     except FiscalError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -312,10 +316,27 @@ def account_invoice_create_view(request, pk):
             created_by=request.user,
             branch=branch,
             vat_rate=request.data.get('vat_rate'),
+            issue_date=request.data.get('issue_date'),
         )
     except FiscalError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(invoice_payload(invoice), status=status.HTTP_201_CREATED)
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def arca_date_limits_view(request):
+    """Fechas con las que se puede facturar hoy en un punto de venta y tipo de comprobante."""
+    point_of_sale = _positive_int(request.query_params.get('point_of_sale')) or _default_point_of_sale()
+    voucher_type = _positive_int(request.query_params.get('voucher_type')) or 6
+    try:
+        limits = issue_date_limits(point_of_sale, voucher_type)
+    except ArcaError as exc:
+        return Response(
+            {'detail': f'No se pudo consultar en ARCA la fecha permitida: {exc}'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        )
+    return Response({**limits_payload(limits), 'reason': limits_reason(limits), 'backdate_days': BACKDATE_DAYS})
 
 
 @api_view(['GET', 'POST'])

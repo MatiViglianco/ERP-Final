@@ -30,13 +30,16 @@ import ReceiptLongIcon from '@mui/icons-material/ReceiptLong'
 import { API_BASE } from '../../config'
 import {
   VAT_RATES,
+  currentIsoDate,
   failureMessage,
   formatCurrency,
+  formatDate,
   formatMoney,
   isRealVoucher,
   parseAmount,
   splitAmount,
 } from './format'
+import useDateLimits, { dateLimitsHelp } from './useDateLimits'
 
 const API_MANUAL_INVOICES = `${API_BASE}/billing/manual-invoices/`
 const EMPTY_ROW = { amount: '', description: '' }
@@ -49,8 +52,12 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
   const [splitCount, setSplitCount] = useState('10')
   const [splitError, setSplitError] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [issueDate, setIssueDate] = useState(currentIsoDate())
+  const [limitsRefresh, setLimitsRefresh] = useState(0)
+  const { limits, error: limitsError } = useDateLimits(authFetch, arcaStatus?.point_of_sale, 6, limitsRefresh)
+  const dateOutOfRange = Boolean(limits && (issueDate < limits.min_date || issueDate > limits.max_date))
 
-  const amounts = useMemo(() => rows.map((row) => parseAmount(row.amount)), [rows])
+  const amounts =useMemo(() => rows.map((row) => parseAmount(row.amount)), [rows])
   const filledCount = rows.filter((row) => String(row.amount || '').trim() !== '').length
   const invalid = rows.some((row, index) => String(row.amount || '').trim() !== '' && !(amounts[index] > 0))
   const total = amounts.reduce((acc, value) => acc + (value > 0 ? value : 0), 0)
@@ -92,7 +99,7 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
       const resp = await authFetch(API_MANUAL_INVOICES, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items, vat_rate: vatRate, branch_id: branchId || null }),
+        body: JSON.stringify({ items, vat_rate: vatRate, branch_id: branchId || null, issue_date: issueDate }),
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.detail || 'No se pudieron emitir las facturas manuales')
@@ -109,6 +116,7 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
       setRows(failed.length
         ? failed.map((item) => ({ amount: String(item.amount), description: items[item.row - 1]?.description || '' }))
         : [{ ...EMPTY_ROW }])
+      setLimitsRefresh((value) => value + 1)
       await onDone()
     } catch (err) {
       notify('error', err.message)
@@ -239,11 +247,23 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
                 {VAT_RATES.map((item) => <MenuItem key={item.value} value={item.value}>{item.label}</MenuItem>)}
               </Select>
             </FormControl>
+            <TextField
+              size="small"
+              type="date"
+              label="Fecha de las facturas"
+              value={issueDate}
+              onChange={(event) => setIssueDate(event.target.value)}
+              inputProps={{ min: limits?.min_date, max: limits?.max_date }}
+              InputLabelProps={{ shrink: true }}
+              error={dateOutOfRange}
+              helperText={dateOutOfRange ? `Fuera de lo que ARCA permite. ${dateLimitsHelp(limits)}` : dateLimitsHelp(limits) || limitsError}
+              fullWidth
+            />
             <Button
               variant="contained"
               size="large"
               startIcon={<ReceiptLongIcon />}
-              disabled={busy || invalid || total <= 0 || arcaBlocked}
+              disabled={busy || invalid || total <= 0 || arcaBlocked || dateOutOfRange}
               onClick={() => setConfirmOpen(true)}
             >
               Emitir {filledCount} factura(s)
@@ -260,7 +280,7 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
         <DialogContent>
           <DialogContentText>
             Se van a emitir {filledCount} Factura(s) B a consumidor final por un total de {formatMoney(total)} con{' '}
-            {vatRate.replace('.', ',')}% de IVA incluido.
+            {vatRate.replace('.', ',')}% de IVA incluido, con fecha {formatDate(issueDate)}.
             {isRealVoucher(arcaStatus)
               ? ' Son comprobantes reales: una vez autorizados solo se anulan con nota de credito.'
               : ' Ambiente de prueba: los comprobantes no tienen validez fiscal.'}
