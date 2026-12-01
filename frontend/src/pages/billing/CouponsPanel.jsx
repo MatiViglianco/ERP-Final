@@ -41,6 +41,7 @@ import {
   statusColor,
   useClientPagination,
 } from './format'
+import useDateLimits from './useDateLimits'
 
 const API_GETNET_INVOICES = `${API_BASE}/billing/getnet/invoices/`
 
@@ -50,6 +51,14 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
   const [selected, setSelected] = useState(new Set())
   const [vatRate, setVatRate] = useState('10.5')
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [dateMode, setDateMode] = useState('today')
+  const [limitsRefresh, setLimitsRefresh] = useState(0)
+  const { limits, error: limitsError } = useDateLimits(
+    authFetch,
+    dateMode === 'coupon' ? arcaStatus?.point_of_sale : null,
+    6,
+    limitsRefresh,
+  )
 
   const days = useMemo(() => [...new Set(candidates.map((item) => item.date))].sort(), [candidates])
 
@@ -124,7 +133,7 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
       const resp = await authFetch(API_GETNET_INVOICES, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payment_ids: Array.from(selected), vat_rate: vatRate }),
+        body: JSON.stringify({ payment_ids: Array.from(selected), vat_rate: vatRate, date_mode: dateMode }),
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.detail || 'No se pudieron facturar los cupones')
@@ -139,6 +148,7 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
       } else if (data.authorized) {
         notify('success', `${data.authorized} factura(s) autorizada(s)`)
       }
+      setLimitsRefresh((value) => value + 1)
       await onDone()
     } catch (err) {
       notify('error', err.message)
@@ -276,7 +286,27 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
               {selected.size >= MAX_INVOICE_BATCH ? ` · maximo ${MAX_INVOICE_BATCH} por vez` : ''}
             </Typography>
             <Typography variant="body2" color="text.secondary">Total {formatMoney(selectedTotal)} · una Factura B por cupon</Typography>
+            {dateMode === 'coupon' && (
+              <Typography variant="caption" color="text.secondary" component="div">
+                {limits
+                  ? `Cada factura sale con la fecha de su venta. ARCA acepta desde el ${formatDate(limits.min_date)} `
+                    + `(${limits.reason}): los cupones mas viejos salen con esa fecha.`
+                  : limitsError || 'Consultando en ARCA la fecha mas antigua permitida...'}
+              </Typography>
+            )}
           </Box>
+          <FormControl size="small" sx={{ minWidth: 190 }}>
+            <InputLabel id="coupon-date-mode">Fecha de factura</InputLabel>
+            <Select
+              labelId="coupon-date-mode"
+              label="Fecha de factura"
+              value={dateMode}
+              onChange={(event) => setDateMode(event.target.value)}
+            >
+              <MenuItem value="today">Hoy</MenuItem>
+              <MenuItem value="coupon">La de cada cupon</MenuItem>
+            </Select>
+          </FormControl>
           <FormControl size="small" sx={{ minWidth: 150 }}>
             <InputLabel id="coupon-vat-rate">Alicuota</InputLabel>
             <Select labelId="coupon-vat-rate" label="Alicuota" value={vatRate} onChange={(event) => setVatRate(event.target.value)}>
@@ -299,7 +329,10 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
         <DialogContent>
           <DialogContentText>
             Se van a emitir {selected.size} Factura(s) B a consumidor final por {formatMoney(selectedTotal)} con{' '}
-            {vatRate.replace('.', ',')}% de IVA incluido.
+            {vatRate.replace('.', ',')}% de IVA incluido,{' '}
+            {dateMode === 'coupon'
+              ? `con la fecha de cada cupon (no antes del ${formatDate(limits?.min_date)}).`
+              : 'con fecha de hoy.'}
             {isRealVoucher(arcaStatus)
               ? ' Son comprobantes reales: una vez autorizados solo se anulan con nota de credito.'
               : ' Ambiente de prueba: los comprobantes no tienen validez fiscal.'}

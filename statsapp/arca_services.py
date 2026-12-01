@@ -31,6 +31,7 @@ from .arca_client import (
     WsfeClient,
 )
 from .fiscal_receivers import ANONYMOUS_RECEIVER, DOC_TYPE_ANONYMOUS, receiver_problems
+from .invoice_dates import IssueDateError, resolve_issue_date
 from .models import ArcaAccessTicket, ArcaSequence, Invoice
 
 CENT = Decimal('0.01')
@@ -303,7 +304,11 @@ def _authorize_invoice_wsfe(invoice, client):
         locked.net_amount = net
         locked.vat_amount = vat
         previous_issue_date = locked.issue_date
-        locked.issue_date = timezone.localdate()
+        try:
+            # Hoy, o la fecha hacia atras que se pidio si ARCA todavia la acepta.
+            locked.issue_date = resolve_issue_date(locked, client=client)
+        except IssueDateError as exc:
+            return locked, ArcaConfigurationError(str(exc))
 
         recovered = _recover_pending(client, locked, previous_issue_date)
         if recovered:

@@ -28,8 +28,9 @@ import {
 } from '@mui/material'
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong'
 import { API_BASE } from '../../config'
-import { VAT_RATES, formatCurrency, formatDate, formatVoucher, isRealVoucher, statusColor } from './format'
+import { VAT_RATES, currentIsoDate, formatCurrency, formatDate, formatVoucher, isRealVoucher, statusColor } from './format'
 import InvoiceSendActions from './InvoiceSendActions.jsx'
+import useDateLimits, { dateLimitsHelp } from './useDateLimits'
 
 const API_ACCOUNTS = `${API_BASE}/accounts/clients/`
 const API_ACCOUNT_PREVIEW = (id) => `${API_BASE}/billing/accounts/${id}/preview/`
@@ -46,6 +47,8 @@ export default function AccountInvoicePanel({
   const [lastInvoice, setLastInvoice] = useState(null)
   const [vatRate, setVatRate] = useState('10.5')
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [issueDate, setIssueDate] = useState(currentIsoDate())
+  const [limitsRefresh, setLimitsRefresh] = useState(0)
   const needsBranch = branches.length > 1 && !branchId
 
   const loadClients = useCallback(async () => {
@@ -117,6 +120,8 @@ export default function AccountInvoicePanel({
 
   const plan = preview?.invoice_plan
   const planProblems = plan?.problems || []
+  const { limits, error: limitsError } = useDateLimits(authFetch, plan?.point_of_sale, plan?.voucher_type, limitsRefresh)
+  const dateOutOfRange = Boolean(limits && (issueDate < limits.min_date || issueDate > limits.max_date))
 
   const createInvoice = async () => {
     setConfirmOpen(false)
@@ -131,11 +136,13 @@ export default function AccountInvoicePanel({
           authorize: true,
           branch_id: branchId || null,
           vat_rate: vatRate,
+          issue_date: issueDate,
         }),
       })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.detail || 'No se pudo crear la factura')
       setLastInvoice(data)
+      setLimitsRefresh((value) => value + 1)
       if (data.status === 'authorized') {
         notify('success', `${formatVoucher(data)} autorizada por ${formatCurrency(data.total_amount)}`)
       } else {
@@ -197,7 +204,18 @@ export default function AccountInvoicePanel({
                 {preview.branch?.name ? `${preview.branch.name} - ` : ''}Pendiente para facturar: {formatCurrency(preview.total_pending_to_invoice)}
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1.5} alignItems="center">
+            <Stack direction="row" spacing={1.5} alignItems="center" flexWrap="wrap" useFlexGap>
+              <TextField
+                size="small"
+                type="date"
+                label="Fecha"
+                value={issueDate}
+                onChange={(event) => setIssueDate(event.target.value)}
+                inputProps={{ min: limits?.min_date, max: limits?.max_date }}
+                InputLabelProps={{ shrink: true }}
+                error={dateOutOfRange}
+                sx={{ width: 160 }}
+              />
               <FormControl size="small" sx={{ minWidth: 130 }}>
                 <InputLabel id="account-vat-rate">Alicuota</InputLabel>
                 <Select labelId="account-vat-rate" label="Alicuota" value={vatRate} onChange={(event) => setVatRate(event.target.value)}>
@@ -207,7 +225,7 @@ export default function AccountInvoicePanel({
               <Button
                 variant="contained"
                 startIcon={<ReceiptLongIcon />}
-                disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId) || planProblems.length > 0}
+                disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId) || planProblems.length > 0 || dateOutOfRange}
                 onClick={() => setConfirmOpen(true)}
               >
                 Factura {plan?.letter || ''} por {formatCurrency(selectedTotal)}
@@ -224,6 +242,11 @@ export default function AccountInvoicePanel({
                   {` · ${plan.receiver.vat_condition_label}`}
                 </Typography>
               </Stack>
+              {(limits || limitsError) && (
+                <Typography variant="caption" color={dateOutOfRange ? 'error' : 'text.secondary'} component="div" sx={{ mt: 1 }}>
+                  {dateOutOfRange ? 'La fecha elegida no la acepta ARCA. ' : ''}{dateLimitsHelp(limits) || limitsError}
+                </Typography>
+              )}
               {planProblems.length > 0 && (
                 <Alert severity="warning" sx={{ mt: 1.5 }}>
                   {planProblems.join('. ')}. Cargalos en Cuenta corriente, editando el cliente.
@@ -308,7 +331,8 @@ export default function AccountInvoicePanel({
             Se va a emitir una Factura {plan?.letter} en el punto de venta {plan?.point_of_sale} a{' '}
             {plan?.receiver?.name || preview?.client?.name}
             {plan?.receiver?.doc_number_label ? ` (${plan.receiver.doc_type_label} ${plan.receiver.doc_number_label})` : ''}{' '}
-            por {formatCurrency(selectedTotal)} con {vatRate.replace('.', ',')}% de IVA incluido.
+            por {formatCurrency(selectedTotal)} con {vatRate.replace('.', ',')}% de IVA incluido, con fecha{' '}
+            {formatDate(issueDate)}.
             {isRealVoucher(arcaStatus)
               ? ' Es un comprobante real: una vez autorizado solo se anula con nota de credito.'
               : ' Ambiente de prueba: el comprobante no tiene validez fiscal.'}
