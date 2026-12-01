@@ -109,9 +109,35 @@ class AccountClient(models.Model):
     first_name = models.CharField(max_length=128, blank=True)
     last_name = models.CharField(max_length=128, blank=True)
     source_created_at = models.DateTimeField(null=True, blank=True)
+    class TaxIdType(models.TextChoices):
+        NONE = '', 'Sin documento'
+        CUIT = 'cuit', 'CUIT/CUIL'
+        DNI = 'dni', 'DNI'
+
+    # Codigos de condicion frente al IVA del receptor (FEParamGetCondicionIvaReceptor).
+    class VatCondition(models.IntegerChoices):
+        RESPONSABLE_INSCRIPTO = 1, 'IVA Responsable Inscripto'
+        EXENTO = 4, 'IVA Sujeto Exento'
+        CONSUMIDOR_FINAL = 5, 'Consumidor Final'
+        MONOTRIBUTO = 6, 'Responsable Monotributo'
+        NO_CATEGORIZADO = 7, 'Sujeto No Categorizado'
+        MONOTRIBUTO_SOCIAL = 13, 'Monotributista Social'
+        NO_ALCANZADO = 15, 'IVA No Alcanzado'
+        MONOTRIBUTO_PROMOVIDO = 16, 'Monotributo Trabajador Independiente Promovido'
+
     total_debt = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0'))
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
     phone = models.CharField(max_length=32, blank=True)
+    email = models.EmailField(blank=True)
+    # Datos fiscales para facturar a nombre del cliente.
+    business_name = models.CharField(max_length=255, blank=True)
+    tax_id_type = models.CharField(max_length=8, choices=TaxIdType.choices, blank=True, default='')
+    tax_id = models.CharField(max_length=11, blank=True)
+    vat_condition = models.PositiveSmallIntegerField(
+        choices=VatCondition.choices,
+        default=VatCondition.CONSUMIDOR_FINAL,
+    )
+    fiscal_address = models.CharField(max_length=255, blank=True)
     meta = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -121,6 +147,7 @@ class AccountClient(models.Model):
             models.Index(fields=['last_name', 'first_name']),
             models.Index(fields=['status']),
             models.Index(fields=['-total_debt']),
+            models.Index(fields=['tax_id']),
         ]
 
     @property

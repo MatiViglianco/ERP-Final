@@ -30,12 +30,27 @@ from .arca_client import (
     WsaaClient,
     WsfeClient,
 )
+from .fiscal_receivers import ANONYMOUS_RECEIVER, DOC_TYPE_ANONYMOUS, receiver_problems
 from .models import ArcaAccessTicket, ArcaSequence, Invoice
 
 CENT = Decimal('0.01')
 TICKET_SAFETY_MARGIN = timedelta(minutes=10)
-CONSUMER_FINAL_VAT_CONDITION = 5
-ANONYMOUS_DOC_TYPE = 99
+# Facturas y notas de credito A y B (con nota de debito B, que ya se aceptaba).
+SUPPORTED_VOUCHER_TYPES = {1, 3, 6, 7, 8}
+
+
+def invoice_receiver(invoice):
+    """Receptor guardado en la factura; sin datos, es un consumidor final anonimo."""
+    receiver = (invoice.meta or {}).get('receiver')
+    if not receiver:
+        return dict(ANONYMOUS_RECEIVER)
+    return {
+        **ANONYMOUS_RECEIVER,
+        **receiver,
+        'doc_type': int(receiver.get('doc_type') or DOC_TYPE_ANONYMOUS),
+        'doc_number': int(receiver.get('doc_number') or 0),
+        'vat_condition': int(receiver.get('vat_condition') or ANONYMOUS_RECEIVER['vat_condition']),
+    }
 
 _transport_factory = None
 
@@ -134,8 +149,11 @@ def _validate_ready(invoice):
         raise ArcaConfigurationError('La factura no tiene punto de venta (ARCA_DEFAULT_POINT_OF_SALE)')
     if not invoice.voucher_type:
         raise ArcaConfigurationError('La factura no tiene tipo de comprobante')
-    if invoice.voucher_type not in {6, 7, 8}:
-        raise ArcaConfigurationError('Por ahora solo se emiten comprobantes B a consumidor final')
+    if invoice.voucher_type not in SUPPORTED_VOUCHER_TYPES:
+        raise ArcaConfigurationError('Solo se emiten facturas y notas de credito A o B')
+    problems = receiver_problems(invoice_receiver(invoice), invoice.voucher_type)
+    if problems:
+        raise ArcaConfigurationError('; '.join(problems))
     if invoice.voucher_type in CREDIT_NOTE_VOUCHER_TYPES:
         original = invoice.cancels
         if original is None or not original.voucher_number:
@@ -146,7 +164,8 @@ def _validate_ready(invoice):
             raise ArcaConfigurationError('La nota de credito debe anular el total de la factura')
         return
     limit = Decimal(str(getattr(settings, 'ARCA_ANONYMOUS_CONSUMER_LIMIT', '10000000')))
-    if invoice.total_amount >= limit:
+    anonymous = int(invoice_receiver(invoice)['doc_type']) == DOC_TYPE_ANONYMOUS
+    if anonymous and invoice.total_amount >= limit:
         raise ArcaConfigurationError(
             f'El importe supera {limit} y ARCA exige identificar al consumidor final'
         )
@@ -277,6 +296,7 @@ def _authorize_invoice_wsfe(invoice, client):
             return locked, ArcaConfigurationError('La factura esta anulada y no se puede volver a autorizar')
         _validate_ready(locked)
         sequence = _sequence_row(locked)
+        receiver = invoice_receiver(locked)
 
         vat_rate = _invoice_vat_rate(locked)
         net, vat = split_vat_included(locked.total_amount, vat_rate)
@@ -308,9 +328,9 @@ def _authorize_invoice_wsfe(invoice, client):
                     net=net,
                     vat=vat,
                     vat_rate=vat_rate,
-                    doc_type=ANONYMOUS_DOC_TYPE,
-                    doc_number=0,
-                    receiver_vat_condition=CONSUMER_FINAL_VAT_CONDITION,
+                    doc_type=receiver['doc_type'],
+                    doc_number=receiver['doc_number'],
+                    receiver_vat_condition=receiver['vat_condition'],
                     associated=_associated_vouchers(locked),
                 )
             except ArcaError as exc:
@@ -350,6 +370,12 @@ def _authorize_invoice_wsfe(invoice, client):
             return locked, ArcaServiceError(locked.error_message, errors=result.errors)
 
 
+def _email_configured():
+    from .invoice_delivery import email_configured
+
+    return email_configured()
+
+
 def arca_status():
     provider = (getattr(settings, 'ARCA_PROVIDER', 'mock') or 'mock').lower()
     data = {
@@ -357,6 +383,11 @@ def arca_status():
         'environment': arca_environment(),
         'cuit': arca_cuit(),
         'point_of_sale': int(getattr(settings, 'ARCA_DEFAULT_POINT_OF_SALE', 0) or 0),
+        'account_point_of_sale': int(
+            getattr(settings, 'ARCA_ACCOUNT_POINT_OF_SALE', 0)
+            or getattr(settings, 'ARCA_DEFAULT_POINT_OF_SALE', 0)
+            or 0
+        ),
         'voucher_type': int(getattr(settings, 'ARCA_GETNET_VOUCHER_TYPE', 6) or 6),
         'vat_rate': str(getattr(settings, 'ARCA_DEFAULT_VAT_RATE', '10.5')),
         'ready': False,
@@ -364,6 +395,7 @@ def arca_status():
         'last_voucher_number': None,
         'error': '',
         'auto_retry_seconds': int(getattr(settings, 'ARCA_AUTO_RETRY_SECONDS', 0) or 0),
+        'email_configured': _email_configured(),
         'pending_retry': {'count': 0, 'total': 0.0},
     }
     if provider != 'wsfe':

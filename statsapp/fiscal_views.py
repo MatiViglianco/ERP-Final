@@ -1,7 +1,9 @@
 from datetime import date, timedelta
 
+from django.http import Http404, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
+from django.views.decorators.http import require_GET
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAdminUser
@@ -28,6 +30,8 @@ from .fiscal_services import (
     payment_payload,
     process_getnet_webhook,
 )
+from .invoice_delivery import DeliveryError, send_invoice_email, whatsapp_share
+from .invoice_pdf import invoice_from_public_token, pdf_filename, render_invoice_pdf
 from .models import AccountClient, Branch, GetnetTerminal, Invoice, Payment
 
 
@@ -117,6 +121,56 @@ def invoice_authorize(request, pk):
             invoice.save(update_fields=['status', 'error_message', 'updated_at'])
         return Response({'detail': str(exc), 'invoice': invoice_payload(invoice)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(invoice_payload(invoice))
+
+
+def _pdf_response(invoice, disposition='inline'):
+    response = HttpResponse(render_invoice_pdf(invoice), content_type='application/pdf')
+    response['Content-Disposition'] = f'{disposition}; filename="{pdf_filename(invoice)}"'
+    response['Cache-Control'] = 'private, no-store'
+    return response
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def invoice_pdf(request, pk):
+    invoice = get_object_or_404(Invoice.objects.select_related('client').prefetch_related('lines'), pk=pk)
+    if not invoice.cae:
+        return Response({'detail': 'El comprobante todavia no fue autorizado'}, status=status.HTTP_400_BAD_REQUEST)
+    return _pdf_response(invoice, 'attachment' if request.query_params.get('download') else 'inline')
+
+
+@require_GET
+def invoice_public_pdf(request, token):
+    """PDF para el cliente: el link firmado que se manda por WhatsApp, sin login."""
+    invoice_id = invoice_from_public_token(token)
+    if not invoice_id:
+        raise Http404('Link invalido')
+    invoice = get_object_or_404(Invoice.objects.prefetch_related('lines'), pk=invoice_id)
+    if not invoice.cae:
+        raise Http404('Comprobante no disponible')
+    return _pdf_response(invoice)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def invoice_send_email(request, pk):
+    invoice = get_object_or_404(Invoice.objects.select_related('client').prefetch_related('lines'), pk=pk)
+    try:
+        result = send_invoice_email(invoice, to=(request.data.get('to') or '').strip(), user=request.user)
+    except DeliveryError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({**result, 'invoice': invoice_payload(invoice)})
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def invoice_whatsapp(request, pk):
+    invoice = get_object_or_404(Invoice.objects.select_related('client'), pk=pk)
+    try:
+        result = whatsapp_share(invoice, request=request, user=request.user)
+    except DeliveryError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(result)
 
 
 @api_view(['POST'])
@@ -257,6 +311,7 @@ def account_invoice_create_view(request, pk):
             authorize=authorize,
             created_by=request.user,
             branch=branch,
+            vat_rate=request.data.get('vat_rate'),
         )
     except FiscalError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)

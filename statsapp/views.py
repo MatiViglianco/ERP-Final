@@ -3,6 +3,8 @@ from decimal import Decimal
 from datetime import date, datetime
 from uuid import uuid4
 from collections import Counter, OrderedDict, defaultdict
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction as db_transaction
 from django.db.models import Sum, Count, Q, Min, Max, F, DecimalField, ExpressionWrapper, Case, When, Value
 from django.db.models.functions import Coalesce, ExtractYear, ExtractMonth, TruncDate
@@ -28,6 +30,13 @@ from .models import (
     ExpenseSubcategory,
     ExpenseEntry,
     BankExpenseAssignment,
+)
+from .fiscal_receivers import (
+    ReceiverError,
+    normalize_tax_id,
+    normalize_vat_condition,
+    voucher_letter,
+    voucher_type_for_condition,
 )
 from .text_utils import normalize_search_text
 
@@ -1330,6 +1339,14 @@ def _serialize_account_client(client, branch_id=None):
         'last_name': client.last_name,
         'full_name': client.full_name,
         'phone': client.phone or '',
+        'email': client.email or '',
+        'business_name': client.business_name or '',
+        'tax_id_type': client.tax_id_type or '',
+        'tax_id': client.tax_id or '',
+        'vat_condition': client.vat_condition,
+        'vat_condition_label': client.get_vat_condition_display(),
+        'fiscal_address': client.fiscal_address or '',
+        'invoice_letter': voucher_letter(voucher_type_for_condition(client.vat_condition)),
         'created_at': reference_date.isoformat() if reference_date else None,
         'status': client.status,
         'status_label': client.get_status_display(),
@@ -1559,13 +1576,19 @@ def list_account_clients(request):
         external_id = (data.get('external_id') or '').strip() or uuid4().hex
         while AccountClient.objects.filter(external_id=external_id).exists():
             external_id = uuid4().hex
-        client = AccountClient.objects.create(
+        client = AccountClient(
             external_id=external_id,
             first_name=first,
             last_name=last,
             phone=phone,
             status=data.get('status') if data.get('status') in AccountClient.Status.values else AccountClient.Status.ACTIVE,
         )
+        try:
+            _apply_fiscal_data(client, data)
+        except (ReceiverError, ValidationError) as exc:
+            message = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({'detail': message}, status=status.HTTP_400_BAD_REQUEST)
+        client.save()
         return Response(_serialize_account_client(client), status=status.HTTP_201_CREATED)
 
     search = (request.query_params.get('search') or '').strip()
@@ -1598,11 +1621,16 @@ def list_account_clients(request):
     if search:
         tokens = [token for token in search.split() if token]
         for token in tokens:
-            qs = qs.filter(
+            digits = ''.join(char for char in token if char.isdigit())
+            token_filter = (
                 Q(first_name__icontains=token) |
                 Q(last_name__icontains=token) |
+                Q(business_name__icontains=token) |
                 Q(external_id__icontains=token)
             )
+            if len(digits) >= 4:
+                token_filter |= Q(tax_id__contains=digits)
+            qs = qs.filter(token_filter)
 
     if status_filter and status_filter != 'all':
         qs = qs.filter(status=status_filter)
@@ -1800,6 +1828,35 @@ def account_clients_stats(request):
     })
 
 
+def _apply_fiscal_data(client, data):
+    """Actualiza los datos fiscales presentes en ``data``. Devuelve los campos cambiados."""
+    fields = []
+    if 'email' in data:
+        email = (data.get('email') or '').strip()
+        if email:
+            validate_email(email)
+        client.email = email
+        fields.append('email')
+    if 'business_name' in data:
+        client.business_name = (data.get('business_name') or '').strip()[:255]
+        fields.append('business_name')
+    if 'fiscal_address' in data:
+        client.fiscal_address = (data.get('fiscal_address') or '').strip()[:255]
+        fields.append('fiscal_address')
+    if 'tax_id' in data or 'tax_id_type' in data:
+        kind, number = normalize_tax_id(
+            data.get('tax_id_type', client.tax_id_type),
+            data.get('tax_id', client.tax_id),
+        )
+        client.tax_id_type = kind
+        client.tax_id = number
+        fields += ['tax_id_type', 'tax_id']
+    if 'vat_condition' in data:
+        client.vat_condition = normalize_vat_condition(data.get('vat_condition'))
+        fields.append('vat_condition')
+    return fields
+
+
 @api_view(['GET', 'PATCH', 'DELETE'])
 @permission_classes([IsAdminUser])
 def account_client_view(request, pk):
@@ -1836,6 +1893,11 @@ def account_client_view(request, pk):
         if 'phone' in data:
             client.phone = (data.get('phone') or '').strip()
             updated_fields.append('phone')
+        try:
+            updated_fields += _apply_fiscal_data(client, data)
+        except (ReceiverError, ValidationError) as exc:
+            message = exc.messages[0] if isinstance(exc, ValidationError) else str(exc)
+            return Response({'detail': message}, status=status.HTTP_400_BAD_REQUEST)
         if 'status' in data:
             new_status = data.get('status')
             if new_status in AccountClient.Status.values:

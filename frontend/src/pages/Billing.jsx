@@ -304,6 +304,7 @@ export default function BillingPage() {
           )}
           {tab === 'cuenta' && (
             <AccountInvoicePanel
+              arcaStatus={arcaStatus}
               branches={branches}
               branchId={branchId}
               onBranchChange={setBranchId}
