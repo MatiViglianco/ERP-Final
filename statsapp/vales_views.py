@@ -16,6 +16,7 @@ from .vales_matching import MatchMemory, build_ocr_client_hints, match_client
 from .vales_services import (
     alias_conflict_warnings,
     alias_payload,
+    branch_payload,
     client_payload,
     create_account_client,
     create_vale_batch,
@@ -25,6 +26,7 @@ from .vales_services import (
     match_client_for_ocr,
     parse_client_date,
     process_ocr_uploads,
+    resolve_vale_branch,
     resolve_vale_import_item,
     safe_int,
     serialize_batch,
@@ -207,6 +209,10 @@ def vales_cargar(request):
     if not isinstance(vales, list) or not vales:
         return Response({'detail': 'Debes enviar una lista de vales'}, status=status.HTTP_400_BAD_REQUEST)
     source_filenames = source_filenames if isinstance(source_filenames, list) else []
+    try:
+        branch = resolve_vale_branch(request.data.get('sucursal'))
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
     force_duplicate = request.data.get('forzar_duplicado', False)
     if isinstance(force_duplicate, str):
@@ -216,6 +222,7 @@ def vales_cargar(request):
             batch_date=batch_date,
             vales_payload=vales,
             source_filenames=source_filenames,
+            branch=branch,
         )
         if duplicate:
             return Response({
@@ -232,6 +239,7 @@ def vales_cargar(request):
         batch_date=batch_date,
         vales_payload=vales,
         source_filenames=source_filenames,
+        branch=branch,
     )
     warnings = alias_warnings + warnings
     account_items = batch.items.filter(transaction__isnull=False)
@@ -245,6 +253,7 @@ def vales_cargar(request):
         )
     return Response({
         'lote_id': batch.lote_id,
+        'sucursal': branch_payload(batch.branch),
         'importados': batch.items.count(),
         'cuenta_corriente_importados': account_items.count(),
         'pendientes': pending_count,
@@ -264,10 +273,11 @@ def vales_lotes(request):
     estado = (request.query_params.get('estado') or request.query_params.get('status') or '').strip().lower()
     fecha_desde = parse_client_date(request.query_params.get('fecha_desde') or request.query_params.get('date_from'))
     fecha_hasta = parse_client_date(request.query_params.get('fecha_hasta') or request.query_params.get('date_to'))
+    sucursal = safe_int(request.query_params.get('sucursal') or request.query_params.get('branch_id'), 0)
 
     qs = (
         ValeImportBatch.objects
-        .select_related('uploaded_by')
+        .select_related('uploaded_by', 'branch')
         .annotate(source_text=Cast('source_filenames', output_field=CharField()))
     )
 
@@ -285,6 +295,8 @@ def vales_lotes(request):
                 | Q(items__client__last_name__icontains=token)
             )
 
+    if sucursal:
+        qs = qs.filter(branch_id=sucursal)
     if fecha_desde:
         qs = qs.filter(date__gte=fecha_desde)
     if fecha_hasta:
@@ -319,7 +331,7 @@ def vales_lotes(request):
 @api_view(['GET', 'PATCH', 'DELETE', 'POST'])
 @permission_classes([IsAuthenticated])
 def vales_lote_detail(request, lote_id):
-    batch = ValeImportBatch.objects.select_related('uploaded_by').filter(lote_id=lote_id).first()
+    batch = ValeImportBatch.objects.select_related('uploaded_by', 'branch').filter(lote_id=lote_id).first()
     if not batch:
         return Response({'detail': 'Lote no encontrado'}, status=status.HTTP_404_NOT_FOUND)
 

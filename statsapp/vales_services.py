@@ -28,6 +28,7 @@ from .models import (
     AccountClient,
     AccountClientAlias,
     AccountTransaction,
+    Branch,
     ValeImportBatch,
     ValeImportItem,
 )
@@ -983,11 +984,34 @@ def recalc_account_totals(client_ids=None):
             AccountClient.objects.filter(id__in=missing_ids).update(total_debt=Decimal('0'), status=AccountClient.Status.PAID)
 
 
+def branch_payload(branch):
+    if not branch:
+        return None
+    return {'id': branch.id, 'numero': branch.number, 'nombre': branch.name}
+
+
+def resolve_vale_branch(value):
+    """Sucursal del lote: la pedida (id o numero) o, si hay una sola activa, esa."""
+    active = Branch.objects.filter(active=True)
+    if value not in (None, ''):
+        branch = active.filter(pk=safe_int(value, 0)).first()
+        if branch is None:
+            raise ValueError('Sucursal invalida')
+        return branch
+    branches = list(active[:2])
+    if len(branches) == 1:
+        return branches[0]
+    if not branches:
+        return None
+    raise ValueError('Elegi la sucursal del lote antes de cargarlo')
+
+
 def serialize_batch(batch, include_items=False):
     account_items_qs = batch.items.filter(transaction__isnull=False)
     account_total = account_items_qs.aggregate(total=Sum('amount')).get('total') or Decimal('0')
     payload = {
         'lote_id': batch.lote_id,
+        'sucursal': branch_payload(batch.branch),
         'fecha': batch.date.isoformat() if batch.date else None,
         'total': float(batch.total or 0),
         'cuenta_corriente_total': float(account_total),
@@ -1407,6 +1431,7 @@ def _create_or_update_vale_transaction(*, item, client):
     item_meta = item.meta or {}
     payload = {
         'client': client,
+        'branch': item.batch.branch,
         'description': item.detail or f"Vale {item.batch.lote_id}",
         'date': item.date,
         'created_at': timezone.now(),
@@ -1429,6 +1454,7 @@ def _create_or_update_vale_transaction(*, item, client):
             setattr(transaction_obj, field, value)
         transaction_obj.save(update_fields=[
             'client',
+            'branch',
             'description',
             'date',
             'created_at',
@@ -1589,7 +1615,7 @@ def _meaningful_filenames(source_filenames):
     }
 
 
-def find_duplicate_vale_batch(*, batch_date, vales_payload, source_filenames=None):
+def find_duplicate_vale_batch(*, batch_date, vales_payload, source_filenames=None, branch=None):
     """Busca un lote ya cargado que parezca la misma hoja de vales.
 
     Candidatos: lotes de la misma fecha, o lotes recientes que compartan un nombre de
@@ -1602,7 +1628,12 @@ def find_duplicate_vale_batch(*, batch_date, vales_payload, source_filenames=Non
     if not batch_date or not new_rows:
         return None
 
-    candidates = {batch.pk: batch for batch in ValeImportBatch.objects.filter(date=batch_date)}
+    # Las hojas de cada sucursal del mismo dia son distintas: se compara solo dentro de la
+    # misma sucursal. El nombre de foto repetido se busca en todas.
+    same_day = ValeImportBatch.objects.filter(date=batch_date)
+    if branch is not None:
+        same_day = same_day.filter(branch=branch)
+    candidates = {batch.pk: batch for batch in same_day}
     filenames = _meaningful_filenames(source_filenames)
     if filenames:
         since = timezone.now() - timedelta(days=DUPLICATE_FILENAME_LOOKBACK_DAYS)
@@ -1691,7 +1722,7 @@ def alias_conflict_warnings(vales_payload):
     return warnings
 
 
-def create_vale_batch(*, user, batch_date, vales_payload, source_filenames=None):
+def create_vale_batch(*, user, batch_date, vales_payload, source_filenames=None, branch=None):
     batch_date = normalize_vale_date_year(batch_date)
     if not batch_date:
         raise ValueError('La fecha del lote es obligatoria')
@@ -1704,6 +1735,7 @@ def create_vale_batch(*, user, batch_date, vales_payload, source_filenames=None)
     with db_transaction.atomic():
         batch = ValeImportBatch.objects.create(
             lote_id=lote_id,
+            branch=branch,
             date=batch_date,
             total=Decimal('0'),
             uploaded_by=user,
@@ -1733,6 +1765,7 @@ def create_vale_batch(*, user, batch_date, vales_payload, source_filenames=None)
             if client:
                 transaction_obj = AccountTransaction.objects.create(
                     client=client,
+                    branch=branch,
                     external_id=f"vale-{uuid4().hex}",
                     description=detail or f"Vale {lote_id}",
                     date=batch_date,
