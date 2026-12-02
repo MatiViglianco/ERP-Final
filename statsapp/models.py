@@ -146,6 +146,8 @@ class AccountClient(models.Model):
         default=VatCondition.CONSUMIDOR_FINAL,
     )
     fiscal_address = models.CharField(max_length=255, blank=True)
+    # El mensaje de deuda por WhatsApp muestra los importes ya con el recargo.
+    whatsapp_surcharge = models.BooleanField(default=False)
     meta = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

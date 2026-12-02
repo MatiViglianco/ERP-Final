@@ -13,6 +13,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  FormControlLabel,
   IconButton,
   InputAdornment,
   LinearProgress,
@@ -207,6 +208,7 @@ function fiscalFormFrom(client) {
     business_name: client?.business_name || '',
     fiscal_address: client?.fiscal_address || '',
     email: client?.email || '',
+    whatsapp_surcharge: Boolean(client?.whatsapp_surcharge),
   }
 }
 
@@ -679,6 +681,21 @@ export default function AccountsPage() {
     if (!pending.length) {
       return `Hola ${name}! Actualmente no registramos deudas pendientes en tu cuenta.`
     }
+    if (client?.whatsapp_surcharge) {
+      // A estos clientes se les muestran los importes ya con el recargo, sin el precio original.
+      const surcharged = pending.map((tx) => {
+        const dateObj = tx.date ? toLocalDate(tx.date) : null
+        return {
+          date: dateObj ? dateObj.toLocaleDateString('es-AR') : 'Sin fecha',
+          amount: Math.round(getRemainingValue(tx) * 1.1),
+        }
+      })
+      const surchargedTotal = surcharged.reduce((acc, row) => acc + row.amount, 0)
+      return `Hola ${name}! Te compartimos el detalle de tus movimientos pendientes:
+${surcharged.map((row) => `• ${row.date}: ${formatCurrency(row.amount)}`).join('\n')}
+Total adeudado: ${formatCurrency(surchargedTotal)}.
+Avisanos cuando puedas cancelar o si necesitas ayuda.`
+    }
     const lines = pending
       .map((tx) => {
         const dateObj = tx.date ? toLocalDate(tx.date) : null
@@ -696,13 +713,14 @@ Total con recargo 10% (si pagas despues del 10): ${formatCurrency(totalWithSurch
 Recorda que despues del dia 10 se aplica un recargo del 10%, asi que sumale ese extra al total si corresponde.
 Avisanos cuando puedas cancelar o si necesitas ayuda.`
   }
-  // Fila de "Enviar a todos": clientes con deuda (de la sucursal elegida, si hay una).
-  const loadQueueClients = useCallback(async () => {
+  // Lista para el resumen por WhatsApp: clientes con deuda (de la sucursal elegida, si hay
+  // una), ordenados por lo que consumieron en el mes elegido.
+  const loadQueueClients = useCallback(async (month) => {
     const rows = []
     let offset = 0
     let total = Infinity
     while (offset < total) {
-      const params = new URLSearchParams({ ordering: 'debt', limit: '200', offset: String(offset) })
+      const params = new URLSearchParams({ ordering: 'consumption', month, limit: '200', offset: String(offset) })
       if (branchId) params.set('branch_id', branchId)
       const resp = await authFetch(`${API_ACCOUNTS}?${params.toString()}`)
       const data = await resp.json()
@@ -713,12 +731,23 @@ Avisanos cuando puedas cancelar o si necesitas ayuda.`
         const debt = Number(branchId ? client.branch_total_debt : client.total_debt) || 0
         if (debt > 0) rows.push({ ...client, debt })
       })
-      // Vienen ordenados por deuda: al primer cliente sin deuda se termina la lista.
-      if (!page.length || page.some((client) => !(Number(branchId ? client.branch_total_debt : client.total_debt) > 0))) break
+      if (!page.length) break
       offset += page.length
     }
     return rows
   }, [authFetch, branchId])
+
+  const toggleClientSurcharge = useCallback(async (client, value) => {
+    const resp = await authFetch(API_ACCOUNT_DETAIL(client.id), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ whatsapp_surcharge: value }),
+    })
+    const data = await resp.json().catch(() => ({}))
+    if (!resp.ok) throw new Error(data.detail || 'No se pudo guardar el recargo del cliente')
+    updateClientSnapshot(data)
+    return data
+  }, [authFetch, updateClientSnapshot])
 
   const prepareQueueMessage = useCallback(async (client) => {
     const phoneDigits = normalizePhoneDigits(client.phone)
@@ -1055,7 +1084,7 @@ const handleWhatsappMessage = async (client) => {
                   onClick={() => setWhatsappQueueOpen(true)}
                   startIcon={<WhatsAppIcon />}
                 >
-                  Enviar a todos
+                  Enviar resumen
                 </Button>
                 <Button size="small" variant="contained" startIcon={<AddIcon />} onClick={openNewClientDialog}>
                   Nuevo cliente
@@ -1836,6 +1865,7 @@ const handleWhatsappMessage = async (client) => {
         onClose={() => setWhatsappQueueOpen(false)}
         loadClients={loadQueueClients}
         prepareMessage={prepareQueueMessage}
+        onToggleSurcharge={toggleClientSurcharge}
       />
 
       <Dialog
@@ -2004,6 +2034,16 @@ const handleWhatsappMessage = async (client) => {
             label="Correo para enviar facturas"
             value={editForm.email}
             onChange={(e) => setEditForm((prev) => ({ ...prev, email: e.target.value }))}
+          />
+          <Divider sx={{ my: 0.5 }} />
+          <FormControlLabel
+            control={(
+              <Checkbox
+                checked={Boolean(editForm.whatsapp_surcharge)}
+                onChange={(e) => setEditForm((prev) => ({ ...prev, whatsapp_surcharge: e.target.checked }))}
+              />
+            )}
+            label="Mandar el resumen de WhatsApp con el recargo incluido"
           />
           {actionError && editDialogOpen && <Alert severity="error">{actionError}</Alert>}
         </DialogContent>
