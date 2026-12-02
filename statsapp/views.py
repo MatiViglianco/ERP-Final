@@ -1,12 +1,26 @@
 import json
 from decimal import Decimal
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import uuid4
 from collections import Counter, OrderedDict, defaultdict
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import transaction as db_transaction
-from django.db.models import Sum, Count, Q, Min, Max, F, DecimalField, ExpressionWrapper, Case, When, Value
+from django.db.models import (
+    Case,
+    Count,
+    DecimalField,
+    ExpressionWrapper,
+    F,
+    Max,
+    Min,
+    OuterRef,
+    Q,
+    Subquery,
+    Sum,
+    Value,
+    When,
+)
 from django.db.models.functions import Coalesce, ExtractYear, ExtractMonth, TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1330,6 +1344,17 @@ def _recalc_account_totals(client_ids=None):
         remaining_qs.update(total_debt=Decimal('0'), status=AccountClient.Status.PAID)
 
 
+def _parse_month_param(value):
+    """'2026-11' -> (primer dia, ultimo dia) o None."""
+    try:
+        year, month = (int(part) for part in str(value or '').split('-')[:2])
+        start = date(year, month, 1)
+    except (TypeError, ValueError):
+        return None
+    end = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
+    return start, end
+
+
 def _serialize_account_client(client, branch_id=None):
     reference_date = client.source_created_at or client.created_at
     branch_total = getattr(client, 'branch_total_debt', None)
@@ -1348,6 +1373,10 @@ def _serialize_account_client(client, branch_id=None):
         'vat_condition_label': client.get_vat_condition_display(),
         'fiscal_address': client.fiscal_address or '',
         'invoice_letter': voucher_letter(voucher_type_for_condition(client.vat_condition)),
+        'whatsapp_surcharge': client.whatsapp_surcharge,
+        'month_consumption': (
+            float(client.month_consumption or 0) if hasattr(client, 'month_consumption') else None
+        ),
         'created_at': reference_date.isoformat() if reference_date else None,
         'status': client.status,
         'status_label': client.get_status_display(),
@@ -1636,11 +1665,28 @@ def list_account_clients(request):
     if status_filter and status_filter != 'all':
         qs = qs.filter(status=status_filter)
 
+    # Consumo del mes (lo que compro en ese mes), para ordenar a quien mandarle el resumen.
+    month_range = _parse_month_param(request.query_params.get('month'))
+    if month_range:
+        month_tx = AccountTransaction.objects.filter(
+            client=OuterRef('pk'), date__gte=month_range[0], date__lte=month_range[1],
+        )
+        if branch_id:
+            month_tx = month_tx.filter(branch_id=branch_id)
+        month_sum = month_tx.values('client').annotate(total=Sum('original_amount')).values('total')[:1]
+        qs = qs.annotate(month_consumption=Coalesce(
+            Subquery(month_sum, output_field=DecimalField(max_digits=14, decimal_places=2)),
+            Value(Decimal('0')),
+            output_field=DecimalField(max_digits=14, decimal_places=2),
+        ))
+
     ordering_map = {
         'last_name': ('last_name', 'first_name'),
         '-last_name': ('-last_name', '-first_name'),
         'debt': ('-branch_total_debt', 'last_name') if branch_id else ('-total_debt', 'last_name'),
     }
+    if month_range:
+        ordering_map['consumption'] = ('-month_consumption', 'last_name')
     qs = qs.order_by(*ordering_map.get(ordering, ordering_map['last_name']))
 
     total = qs.count()
@@ -1894,6 +1940,9 @@ def account_client_view(request, pk):
         if 'phone' in data:
             client.phone = (data.get('phone') or '').strip()
             updated_fields.append('phone')
+        if 'whatsapp_surcharge' in data:
+            client.whatsapp_surcharge = str(data.get('whatsapp_surcharge')).lower() in {'1', 'true', 'yes', 'si'}
+            updated_fields.append('whatsapp_surcharge')
         try:
             updated_fields += _apply_fiscal_data(client, data)
         except (ReceiverError, ValidationError) as exc:
