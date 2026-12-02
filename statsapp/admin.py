@@ -22,7 +22,7 @@ from .models import (
 
 @admin.register(Branch)
 class BranchAdmin(admin.ModelAdmin):
-    list_display = ('name', 'slug', 'active', 'updated_at')
+    list_display = ('number', 'name', 'point_of_sale', 'active', 'updated_at')
     list_filter = ('active',)
     search_fields = ('name', 'slug')
     prepopulated_fields = {'slug': ('name',)}

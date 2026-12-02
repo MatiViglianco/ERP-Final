@@ -89,7 +89,7 @@ function TabLabel({ label, count, color = 'primary', hint }) {
 
 export default function BillingPage() {
   const { authFetch } = useAuth()
-  const { branches, branchesError } = useBranches(authFetch)
+  const { branches, branchesError, reloadBranches } = useBranches(authFetch)
   const now = new Date()
   const [year, setYear] = useState(String(now.getFullYear()))
   const [month, setMonth] = useState(String(now.getMonth() + 1))
@@ -188,6 +188,12 @@ export default function BillingPage() {
 
   const failedInvoices = invoices.filter((invoice) => ['error', 'rejected'].includes(invoice.status)).length
   const panelProps = { authFetch, notify, busy, setBusy }
+  // Con un punto de venta por local, el numero de la factura dice de que local es.
+  const branchPointsLabel = (arcaStatus?.branch_points_of_sale || []).some((item) => item.point_of_sale)
+    ? arcaStatus.branch_points_of_sale
+      .map((item) => `${item.name}: PV ${item.point_of_sale || 'sin cargar'}`)
+      .join(' · ')
+    : ''
 
   return (
     <Stack spacing={3}>
@@ -198,7 +204,8 @@ export default function BillingPage() {
             <Chip size="small" color={arcaModeColor(arcaStatus)} label={arcaModeLabel(arcaStatus)} />
             {arcaStatus?.provider === 'wsfe' && arcaStatus?.ready && (
               <Typography variant="body2" color="text.secondary">
-                Punto de venta {arcaStatus.point_of_sale} · ultimo comprobante B {arcaStatus.last_voucher_number}
+                {branchPointsLabel
+                  || `Punto de venta ${arcaStatus.point_of_sale} · ultimo comprobante B ${arcaStatus.last_voucher_number}`}
               </Typography>
             )}
           </Stack>
@@ -291,12 +298,14 @@ export default function BillingPage() {
             <InvoicesPanel invoices={invoices} loading={loading} periodLabel={periodLabel} onOpenInvoice={setDetailInvoiceId} />
           )}
           {tab === 'cupones' && (
-            <CouponsPanel candidates={candidates} arcaStatus={arcaStatus} onDone={refresh} {...panelProps} />
+            <CouponsPanel candidates={candidates} arcaStatus={arcaStatus} branches={branches} onDone={refresh} {...panelProps} />
           )}
           {tab === 'manuales' && (
             <ManualInvoicesPanel
               arcaStatus={arcaStatus}
+              branches={branches}
               branchId={branchId}
+              onBranchChange={setBranchId}
               monthInvoiced={summary?.invoices?.authorized_total}
               onDone={refresh}
               {...panelProps}
@@ -317,7 +326,16 @@ export default function BillingPage() {
             <PaymentsPanel payments={payments} loading={loading} onDone={refresh} {...panelProps} />
           )}
           {tab === 'terminales' && (
-            <TerminalsPanel terminals={terminals} branches={branches} onDone={refresh} {...panelProps} />
+            <TerminalsPanel
+              terminals={terminals}
+              branches={branches}
+              onDone={refresh}
+              onBranchesChanged={() => {
+                reloadBranches()
+                loadArcaStatus()
+              }}
+              {...panelProps}
+            />
           )}
         </Box>
       </Card>

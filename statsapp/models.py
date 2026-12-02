@@ -12,6 +12,11 @@ class Branch(models.Model):
     slug = models.SlugField(max_length=140, unique=True)
     # Numero identificador de la sucursal (1, 2, ...), el que se usa en la app de vales.
     number = models.PositiveSmallIntegerField(unique=True, null=True, blank=True)
+    # Punto de venta de ARCA con el que factura este local (dado de alta con su domicilio).
+    # Vacio en todas las sucursales = se usan los de la configuracion (ARCA_*_POINT_OF_SALE).
+    point_of_sale = models.PositiveIntegerField(null=True, blank=True)
+    # Domicilio comercial que se imprime en sus facturas; vacio = ARCA_ISSUER_ADDRESS.
+    fiscal_address = models.CharField(max_length=255, blank=True, default='')
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

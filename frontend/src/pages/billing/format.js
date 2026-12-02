@@ -236,3 +236,16 @@ export function useClientPagination(items, resetKey, initialRowsPerPage = 25) {
     },
   }
 }
+
+
+// Cada local factura con su punto de venta cuando alguna sucursal tiene uno cargado.
+export function usesBranchPointsOfSale(branches) {
+  return (branches || []).some((branch) => Number(branch.point_of_sale) > 0)
+}
+
+// Punto de venta con el que sale una factura de la sucursal (null = falta elegir o cargar).
+export function pointOfSaleFor(arcaStatus, branches, branchId) {
+  if (!usesBranchPointsOfSale(branches)) return arcaStatus?.point_of_sale || null
+  const branch = (branches || []).find((item) => String(item.id) === String(branchId))
+  return Number(branch?.point_of_sale) || null
+}

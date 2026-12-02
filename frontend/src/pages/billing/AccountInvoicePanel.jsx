@@ -225,7 +225,7 @@ export default function AccountInvoicePanel({
               <Button
                 variant="contained"
                 startIcon={<ReceiptLongIcon />}
-                disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId) || planProblems.length > 0 || dateOutOfRange}
+                disabled={busy || selectedTx.size === 0 || (branches.length > 0 && !branchId) || planProblems.length > 0 || Boolean(plan?.point_of_sale_error) || dateOutOfRange}
                 onClick={() => setConfirmOpen(true)}
               >
                 Factura {plan?.letter || ''} por {formatCurrency(selectedTotal)}
@@ -235,7 +235,7 @@ export default function AccountInvoicePanel({
           {plan && (
             <Paper variant="outlined" sx={{ p: 1.5 }}>
               <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }} flexWrap="wrap" useFlexGap>
-                <Chip size="small" color="primary" label={`Factura ${plan.letter} · Punto de venta ${plan.point_of_sale}`} />
+                <Chip size="small" color="primary" label={`Factura ${plan.letter}${plan.point_of_sale ? ` · Punto de venta ${plan.point_of_sale}` : ''}`} />
                 <Typography variant="body2">
                   {plan.receiver.name || preview.client.name}
                   {plan.receiver.doc_number_label ? ` · ${plan.receiver.doc_type_label} ${plan.receiver.doc_number_label}` : ''}
@@ -246,6 +246,9 @@ export default function AccountInvoicePanel({
                 <Typography variant="caption" color={dateOutOfRange ? 'error' : 'text.secondary'} component="div" sx={{ mt: 1 }}>
                   {dateOutOfRange ? 'La fecha elegida no la acepta ARCA. ' : ''}{dateLimitsHelp(limits) || limitsError}
                 </Typography>
+              )}
+              {plan.point_of_sale_error && (
+                <Alert severity="warning" sx={{ mt: 1.5 }}>{plan.point_of_sale_error}.</Alert>
               )}
               {planProblems.length > 0 && (
                 <Alert severity="warning" sx={{ mt: 1.5 }}>

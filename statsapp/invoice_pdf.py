@@ -71,6 +71,14 @@ def qr_url(invoice):
     return QR_BASE_URL + encoded
 
 
+def _issuer_address(invoice):
+    """Domicilio comercial del local que emitio la factura (el de su punto de venta)."""
+    branch = invoice.branch
+    if branch is not None and branch.fiscal_address and branch.point_of_sale == invoice.point_of_sale:
+        return branch.fiscal_address
+    return getattr(settings, 'ARCA_ISSUER_ADDRESS', '')
+
+
 def _money(value):
     number = Decimal(value or 0).quantize(Decimal('0.01'))
     text = f'{number:,.2f}'
@@ -143,7 +151,7 @@ def render_invoice_pdf(invoice):
     y -= 1 * mm
     pdf.setFont('Helvetica', 8.5)
     for line in [
-        *(_wrap(pdf, getattr(settings, 'ARCA_ISSUER_ADDRESS', ''), middle - margin - 12 * mm, 'Helvetica', 8.5)[:2]),
+        *(_wrap(pdf, _issuer_address(invoice), middle - margin - 12 * mm, 'Helvetica', 8.5)[:2]),
         getattr(settings, 'ARCA_ISSUER_VAT_CONDITION', 'IVA Responsable Inscripto'),
     ]:
         if line:

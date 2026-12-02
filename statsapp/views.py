@@ -73,6 +73,8 @@ def _serialize_branch(branch):
         'name': branch.name,
         'slug': branch.slug,
         'active': branch.active,
+        'point_of_sale': branch.point_of_sale,
+        'fiscal_address': branch.fiscal_address,
     }
 
 
@@ -115,6 +117,35 @@ def branches(request):
         return Response(_serialize_branch(branch), status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
     qs = Branch.objects.filter(active=True).order_by('number', 'name')
     return Response([_serialize_branch(branch) for branch in qs])
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAdminUser])
+def branch_detail(request, pk):
+    """Punto de venta de ARCA y domicilio comercial con los que factura el local."""
+    branch = get_object_or_404(Branch, pk=pk, active=True)
+    data = request.data or {}
+    fields = []
+    if 'point_of_sale' in data:
+        raw = data.get('point_of_sale')
+        if raw in (None, ''):
+            value = None
+        else:
+            try:
+                value = int(str(raw).strip())
+            except (TypeError, ValueError):
+                value = 0
+            if not 1 <= value <= 99998:
+                return Response({'detail': 'El punto de venta debe ser un numero entre 1 y 99998'},
+                                status=status.HTTP_400_BAD_REQUEST)
+        branch.point_of_sale = value
+        fields.append('point_of_sale')
+    if 'fiscal_address' in data:
+        branch.fiscal_address = str(data.get('fiscal_address') or '').strip()[:255]
+        fields.append('fiscal_address')
+    if fields:
+        branch.save(update_fields=fields + ['updated_at'])
+    return Response(_serialize_branch(branch))
 
 def _format_spanish_month(date_obj):
     return f"{SPANISH_MONTHS[date_obj.month - 1]} de {date_obj.year}".capitalize()
