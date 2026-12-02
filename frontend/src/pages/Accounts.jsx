@@ -691,7 +691,8 @@ export default function AccountsPage() {
   // Resumen por WhatsApp. Los importes van siempre con recargo: 5% a todos (costos
   // administrativos e inflacion, pasa al 10% despues del dia 10) y 10% fijo a los
   // clientes marcados "con recargo" (mora y financiacion).
-  const buildWhatsappMessage = (client, pending) => {
+  // periodLabel: con un mes ("noviembre de 2026") el resumen es solo de ese mes; sin el, de toda la deuda.
+  const buildWhatsappMessage = (client, pending, periodLabel = '') => {
     const name = greetingName(client)
     const greeting = `¡Hola ${name}! 👋 Te saludamos de *${SHOP_NAME}*.`
     const closing = `Podés abonar en efectivo en el local o por transferencia. Cualquier duda, escribinos por acá.
@@ -716,7 +717,9 @@ Te contamos que tu cuenta corriente está al día: no registramos saldos pendien
     const header = `${greeting}
 
 Gracias por elegirnos y confiar en nosotros todos los meses. 🥩
-Te compartimos el resumen de tu cuenta corriente:
+${periodLabel
+    ? `Te compartimos el resumen de tus compras de ${periodLabel}:`
+    : 'Te compartimos el resumen de tu cuenta corriente:'}
 `
     if (client?.whatsapp_surcharge) {
       const rows = withRate(LATE_SURCHARGE)
@@ -776,7 +779,9 @@ ${closing}`
     return data
   }, [authFetch, updateClientSnapshot])
 
-  const prepareQueueMessage = useCallback(async (client) => {
+  // Resumen de la fila: por defecto lo pendiente de las compras del mes elegido; con
+  // total, toda la deuda. Si del mes no queda nada pendiente, va la deuda total.
+  const prepareQueueMessage = useCallback(async (client, { total = false, month = '', monthLabel = '' } = {}) => {
     const phoneDigits = normalizePhoneDigits(client.phone)
     if (!phoneDigits) throw new Error('El número de WhatsApp no es válido.')
     const params = new URLSearchParams({ limit: '500', offset: '0' })
@@ -785,8 +790,16 @@ ${closing}`
     const data = await resp.json()
     if (!resp.ok) throw new Error(data.detail || 'No se pudo obtener el detalle para WhatsApp')
     const pending = (data.transactions || []).filter((tx) => getRemainingValue(tx) > 0)
-    const message = buildWhatsappMessage(data.client || client, pending)
-    return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`
+    const ofMonth = month ? pending.filter((tx) => String(tx.date || '').slice(0, 7) === month) : []
+    const useMonth = !total && ofMonth.length > 0
+    const rows = useMonth ? ofMonth : pending
+    const message = buildWhatsappMessage(data.client || client, rows, useMonth ? monthLabel : '')
+    return {
+      url: `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`,
+      scope: useMonth ? 'month' : 'total',
+      amount: rows.reduce((acc, tx) => acc + getRemainingValue(tx), 0),
+      fellBackToTotal: !total && !useMonth,
+    }
   }, [authFetch, branchId]) // buildWhatsappMessage no usa estado, no hace falta como dependencia
 
 const handleWhatsappMessage = async (client) => {
