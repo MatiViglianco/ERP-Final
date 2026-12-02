@@ -47,6 +47,7 @@ import { API_BASE } from '../config'
 import useBranches from '../hooks/useBranches.js'
 import { TAX_ID_TYPES, VAT_CONDITIONS } from './billing/format'
 import WhatsappQueueDialog from './billing/WhatsappQueueDialog.jsx'
+import { whatsappUrl } from '../utils/whatsapp'
 
 const API_ACCOUNTS = `${API_BASE}/accounts/clients/`
 const API_ACCOUNT_DETAIL = (id) => `${API_BASE}/accounts/clients/${id}/`
@@ -795,7 +796,8 @@ ${closing}`
     const rows = useMonth ? ofMonth : pending
     const message = buildWhatsappMessage(data.client || client, rows, useMonth ? monthLabel : '')
     return {
-      url: `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`,
+      phone: phoneDigits,
+      text: message,
       scope: useMonth ? 'month' : 'total',
       amount: rows.reduce((acc, tx) => acc + getRemainingValue(tx), 0),
       fellBackToTotal: !total && !useMonth,
@@ -819,8 +821,7 @@ const handleWhatsappMessage = async (client) => {
       if (!resp.ok) throw new Error(data.detail || 'No se pudo obtener el detalle para WhatsApp')
       const pending = (data.transactions || []).filter((tx) => getRemainingValue(tx) > 0)
       const message = buildWhatsappMessage(data.client || client, pending)
-      const url = `https://wa.me/${phoneDigits}?text=${encodeURIComponent(message)}`
-      window.open(url, '_blank', 'noopener,noreferrer')
+      window.open(whatsappUrl(phoneDigits, message), '_blank', 'noopener,noreferrer')
     } catch (err) {
       setActionError(err.message)
     } finally {

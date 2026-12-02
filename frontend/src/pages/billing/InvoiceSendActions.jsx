@@ -14,6 +14,7 @@ import EmailIcon from '@mui/icons-material/Email'
 import WhatsAppIcon from '@mui/icons-material/WhatsApp'
 import { API_BASE } from '../../config'
 import { formatVoucher } from './format'
+import { whatsappUrl } from '../../utils/whatsapp'
 
 const API_INVOICE_PDF = (id) => `${API_BASE}/billing/invoices/${id}/pdf/`
 const API_INVOICE_EMAIL = (id) => `${API_BASE}/billing/invoices/${id}/send-email/`
@@ -84,7 +85,7 @@ export default function InvoiceSendActions({ invoice, authFetch, notify, onSent,
       const resp = await authFetch(API_INVOICE_WHATSAPP(invoice.id), { method: 'POST' })
       const data = await resp.json()
       if (!resp.ok) throw new Error(data.detail || 'No se pudo preparar el mensaje')
-      const url = `https://wa.me/${data.phone}?text=${encodeURIComponent(data.text)}`
+      const url = whatsappUrl(data.phone, data.text)
       if (win) win.location.href = url
       else window.location.href = url
       onSent?.()
