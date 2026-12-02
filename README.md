@@ -15,7 +15,7 @@ Internal ERP built to connect operational data that would otherwise remain split
 - **Accounts receivable:** customer aliases, transaction history, partial payments, status calculation and statistics.
 - **Billing and collections:** invoice previews, account-debt invoicing, Getnet imports/webhooks, terminal-to-branch mapping and payments that require review.
 - **Payroll:** employees, aliases, remuneration sources, bank-transfer matching, account deductions, monthly summaries and aguinaldo calculations.
-- **OCR voucher workflow:** image preparation, AI-assisted extraction, customer suggestions, human review and traceable import batches.
+- **OCR voucher workflow:** image preparation, AI-assisted extraction, customer suggestions, human review and traceable import batches. Customer matching learns from every reviewed voucher (how a name was written and which account it ended in) and passes the most frequent customers to the OCR model; `python manage.py evaluate_vale_matching` replays the history to measure it.
 - **Multi-branch operation:** historical data backfill and branch-scoped queries across operational modules.
 
 ## Engineering highlights

@@ -12,6 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from .models import AccountClient, AccountClientAlias, ValeImportBatch, ValeImportItem
+from .vales_matching import MatchMemory, build_ocr_client_hints, match_client
 from .vales_services import (
     alias_conflict_warnings,
     alias_payload,
@@ -148,8 +149,12 @@ def ocr_procesar(request):
     if not uploads:
         return Response({'detail': 'Debes adjuntar al menos una foto en el campo "fotos"'}, status=status.HTTP_400_BAD_REQUEST)
 
+    # El historial de vales se carga una vez por pedido: sirve para la lista de clientes
+    # que se le pasa a la IA y para emparejar cada nombre leido.
+    memory = MatchMemory.load()
+    hints = build_ocr_client_hints(memory)
     try:
-        result = process_ocr_uploads(uploads)
+        result = process_ocr_uploads(uploads, hints_text=hints['text'])
     except RuntimeError as exc:
         logger.warning('OCR falló (proveedor) con %d archivo(s): %s', len(uploads), exc)
         return Response({'detail': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
@@ -168,7 +173,8 @@ def ocr_procesar(request):
 
     enriched = []
     for idx, vale in enumerate(result.get('vales') or [], start=1):
-        match_result = match_client_for_ocr(vale.get('cliente_raw'), limit=4)
+        ai_client_id = hints['codes'].get(vale.pop('cliente_codigo', '') or '')
+        match_result = match_client(vale.get('cliente_raw'), memory=memory, limit=4, ai_client_id=ai_client_id)
         client = match_result.get('client')
         source_index = safe_int(vale.get('source_index'), -1)
         source_filename = uploads[source_index].name if 0 <= source_index < len(uploads) else None
