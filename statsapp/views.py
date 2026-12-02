@@ -55,6 +55,7 @@ def _serialize_branch(branch):
         return None
     return {
         'id': branch.id,
+        'number': branch.number,
         'name': branch.name,
         'slug': branch.slug,
         'active': branch.active,
@@ -98,7 +99,7 @@ def branches(request):
             branch.active = True
             branch.save(update_fields=['name', 'active', 'updated_at'])
         return Response(_serialize_branch(branch), status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
-    qs = Branch.objects.filter(active=True).order_by('name')
+    qs = Branch.objects.filter(active=True).order_by('number', 'name')
     return Response([_serialize_branch(branch) for branch in qs])
 
 def _format_spanish_month(date_obj):

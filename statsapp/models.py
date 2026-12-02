@@ -10,15 +10,23 @@ from .text_utils import normalize_search_text
 class Branch(models.Model):
     name = models.CharField(max_length=120, unique=True)
     slug = models.SlugField(max_length=140, unique=True)
+    # Numero identificador de la sucursal (1, 2, ...), el que se usa en la app de vales.
+    number = models.PositiveSmallIntegerField(unique=True, null=True, blank=True)
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        ordering = ['name']
+        ordering = ['number', 'name']
         indexes = [
             models.Index(fields=['active', 'name']),
         ]
+
+    def save(self, *args, **kwargs):
+        if self.number is None:
+            last = Branch.objects.exclude(pk=self.pk).aggregate(models.Max('number'))['number__max']
+            self.number = (last or 0) + 1
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name
@@ -530,6 +538,7 @@ class AccountClientAlias(models.Model):
 
 class ValeImportBatch(models.Model):
     lote_id = models.CharField(max_length=32, unique=True)
+    branch = models.ForeignKey(Branch, on_delete=models.PROTECT, null=True, blank=True, related_name='vale_batches')
     date = models.DateField()
     total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0'))
     uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='vale_batches')
