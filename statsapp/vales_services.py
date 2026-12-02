@@ -901,7 +901,17 @@ def _should_auto_match(suggestions):
     return False
 
 
-def match_client_for_ocr(raw_name, limit=4):
+def match_client_for_ocr(raw_name, limit=4, memory=None):
+    """Empareja un nombre leido con un cliente usando el historial de vales (vales_matching)."""
+    from .vales_matching import match_client
+
+    if not normalize_search_text(raw_name):
+        return {'client': None, 'suggestions': [], 'auto': False, 'match': None}
+    return match_client(raw_name, memory=memory, limit=limit)
+
+
+def _legacy_match_client_for_ocr(raw_name, limit=4):
+    """Emparejamiento anterior (sin historial). Queda para comparar en evaluate_vale_matching."""
     normalized = normalize_search_text(raw_name)
     if not normalized:
         return {'client': None, 'suggestions': [], 'auto': False, 'match': None}
@@ -1116,6 +1126,7 @@ def _normalize_ocr_response(payload):
         vales.append({
             'importe': float(amount),
             'cliente_raw': str(entry.get('cliente_raw') or '').strip(),
+            'cliente_codigo': str(entry.get('cliente_codigo') or '').strip().upper(),
             'detalle': detail,
             'confianza': max(0.0, min(float(entry.get('confianza') or 0), 1.0)),
             'source_index': source_index,
@@ -1127,7 +1138,20 @@ def _normalize_ocr_response(payload):
     }
 
 
-def _ocr_prompt():
+def _client_hints_prompt(hints_text):
+    if not hints_text:
+        return ''
+    return (
+        ' Estos son los clientes de cuenta corriente que mas usan vales (codigo: nombre en la cuenta, y como '
+        'suele escribirse en las hojas):\n'
+        f'{hints_text}\n'
+        'Para cada vale, si el nombre escrito corresponde CLARAMENTE a uno de estos clientes, devolve su codigo '
+        'en cliente_codigo (por ejemplo "C12"); si dudas entre dos, si no esta en la lista o no se lee bien, '
+        'devolve "". Igual transcribi cliente_raw exactamente como esta escrito, sin reemplazarlo por el nombre de la lista.'
+    )
+
+
+def _ocr_prompt(hints_text=''):
     today = timezone.localdate()
     return (
         'Extrae de fotos de hojas manuscritas de una carniceria solamente la seccion VALES. '
@@ -1148,10 +1172,11 @@ def _ocr_prompt():
         'Cada vale debe tener importe entero, cliente_raw string, detalle string, source_index integer y confianza de 0 a 1. '
         'Si no estas seguro de un nombre, manten cliente_raw con tu mejor lectura y baja confianza. '
         'Si no estas seguro de la fecha, usa null. No inventes importes ni nombres.'
+        + _client_hints_prompt(hints_text)
     )
 
 
-def _mock_ocr_process(_uploads):
+def _mock_ocr_process(_uploads, prompt=None):
     return MOCK_OCR_RESULT
 
 
@@ -1175,6 +1200,10 @@ def _ocr_response_schema():
                         'cliente_raw': {
                             'type': 'string',
                             'description': 'Nombre del cliente tal como se lee en la hoja.',
+                        },
+                        'cliente_codigo': {
+                            'type': 'string',
+                            'description': 'Codigo de la lista de clientes frecuentes (ej. "C12") si el nombre corresponde claramente a uno; "" si no.',
                         },
                         'detalle': {
                             'type': 'string',
@@ -1213,7 +1242,7 @@ def _ocr_response_schema():
                             'additionalProperties': False,
                         },
                     },
-                    'required': ['importe', 'cliente_raw', 'detalle', 'source_index', 'confianza', 'bbox'],
+                    'required': ['importe', 'cliente_raw', 'cliente_codigo', 'detalle', 'source_index', 'confianza', 'bbox'],
                     'additionalProperties': False,
                 },
             },
@@ -1235,7 +1264,7 @@ def _response_text_from_gemini(payload):
     raise RuntimeError('Gemini no devolvio texto util para OCR')
 
 
-def _openai_ocr_process(uploads):
+def _openai_ocr_process(uploads, prompt=None):
     api_key = os.environ.get('OPENAI_API_KEY')
     if not api_key:
         raise RuntimeError('OPENAI_API_KEY no configurada')
@@ -1246,7 +1275,7 @@ def _openai_ocr_process(uploads):
             {
                 'role': 'user',
                 'content': [
-                    {'type': 'input_text', 'text': _ocr_prompt()},
+                    {'type': 'input_text', 'text': prompt or _ocr_prompt()},
                     *image_inputs,
                 ],
             }
@@ -1264,11 +1293,11 @@ def _openai_ocr_process(uploads):
     return json.loads(output_text)
 
 
-def _anthropic_ocr_process(uploads):
+def _anthropic_ocr_process(uploads, prompt=None):
     api_key = os.environ.get('ANTHROPIC_API_KEY')
     if not api_key:
         raise RuntimeError('ANTHROPIC_API_KEY no configurada')
-    content = [{'type': 'text', 'text': _ocr_prompt()}]
+    content = [{'type': 'text', 'text': prompt or _ocr_prompt()}]
     for upload in uploads:
         data_url = _make_data_url(upload)
         prefix, base64_data = data_url.split(',', 1)
@@ -1295,12 +1324,12 @@ def _anthropic_ocr_process(uploads):
     return json.loads('\n'.join(text_blocks))
 
 
-def _gemini_ocr_process(uploads):
+def _gemini_ocr_process(uploads, prompt=None):
     api_key = os.environ.get('GEMINI_API_KEY')
     if not api_key:
         raise RuntimeError('GEMINI_API_KEY no configurada')
 
-    parts = [{'text': _ocr_prompt()}]
+    parts = [{'text': prompt or _ocr_prompt()}]
     for upload in uploads:
         data_url = _make_data_url(upload)
         prefix, base64_data = data_url.split(',', 1)
@@ -1332,16 +1361,18 @@ def _gemini_ocr_process(uploads):
     return json.loads(_response_text_from_gemini(response))
 
 
-def process_ocr_uploads(uploads):
+def process_ocr_uploads(uploads, hints_text=''):
+    """Lee las fotos. ``hints_text`` es la lista de clientes frecuentes para el prompt."""
+    prompt = _ocr_prompt(hints_text)
     provider = os.environ.get('OCR_PROVIDER', 'mock').strip().lower() or 'mock'
     if provider == 'mock':
-        raw = _mock_ocr_process(uploads)
+        raw = _mock_ocr_process(uploads, prompt)
     elif provider == 'openai':
-        raw = _openai_ocr_process(uploads)
+        raw = _openai_ocr_process(uploads, prompt)
     elif provider == 'anthropic':
-        raw = _anthropic_ocr_process(uploads)
+        raw = _anthropic_ocr_process(uploads, prompt)
     elif provider == 'gemini':
-        raw = _gemini_ocr_process(uploads)
+        raw = _gemini_ocr_process(uploads, prompt)
     else:
         raise RuntimeError(f'OCR provider no soportado: {provider}')
     if isinstance(raw, dict):
