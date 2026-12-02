@@ -16,10 +16,12 @@ from .getnet_services import GetnetImportError, import_getnet_csv, terminal_payl
 from .fiscal_services import (
     FiscalError,
     _default_point_of_sale,
+    account_invoice_plan,
     account_invoice_preview,
     authorize_invoice,
     billing_summary,
     create_account_invoice,
+    create_client_invoice,
     create_credit_note,
     create_getnet_invoices,
     create_manual_invoices,
@@ -319,6 +321,52 @@ def account_invoice_create_view(request, pk):
             issue_date=request.data.get('issue_date'),
         )
     except FiscalError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(invoice_payload(invoice), status=status.HTTP_201_CREATED)
+
+
+def _request_branch(value):
+    """Sucursal pedida, None si no vino. Lanza ValueError si el valor no es valido."""
+    branch_id = _positive_int(value)
+    if value not in (None, '') and not branch_id:
+        raise ValueError('Sucursal invalida')
+    return get_object_or_404(Branch, pk=branch_id, active=True) if branch_id else None
+
+
+@api_view(['GET'])
+@permission_classes([IsAdminUser])
+def client_invoice_plan_view(request, pk):
+    """Que comprobante le sale al cliente (A o B) y con que punto de venta."""
+    client = get_object_or_404(AccountClient, pk=pk)
+    try:
+        branch = _request_branch(request.query_params.get('branch_id'))
+    except ValueError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({
+        'client': {'id': str(client.id), 'name': client.full_name},
+        'invoice_plan': account_invoice_plan(client, branch=branch),
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def client_invoice_create_view(request, pk):
+    """Factura suelta a un cliente: importes libres, no descuenta de su cuenta corriente."""
+    client = get_object_or_404(AccountClient, pk=pk)
+    items = request.data.get('items') or []
+    if not isinstance(items, list):
+        return Response({'detail': 'items debe ser una lista'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        branch = _request_branch(request.data.get('branch_id'))
+        invoice = create_client_invoice(
+            client,
+            items,
+            vat_rate=request.data.get('vat_rate'),
+            branch=branch,
+            created_by=request.user,
+            issue_date=request.data.get('issue_date'),
+        )
+    except (FiscalError, ValueError) as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(invoice_payload(invoice), status=status.HTTP_201_CREATED)
 

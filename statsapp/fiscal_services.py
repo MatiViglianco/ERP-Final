@@ -368,6 +368,74 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
         return invoice
 
 
+MAX_CLIENT_INVOICE_LINES = 50
+
+
+def create_client_invoice(client, items, vat_rate=None, branch=None, created_by=None, issue_date=None):
+    """Factura a un cliente cargado por importes escritos a mano, sin tocar su cuenta corriente.
+
+    Sale A o B segun la condicion de IVA del cliente, con el punto de venta del local.
+    Los importes llevan el IVA incluido. Si ARCA falla, la factura queda con error
+    para reintentarla desde Comprobantes.
+    """
+    if not items:
+        raise FiscalError('Carga al menos un importe para facturar')
+    if len(items) > MAX_CLIENT_INVOICE_LINES:
+        raise FiscalError(f'Una factura puede tener hasta {MAX_CLIENT_INVOICE_LINES} renglones')
+    rate = parse_vat_rate(vat_rate)
+    lines = []
+    for index, item in enumerate(items, start=1):
+        item = item if isinstance(item, dict) else {'amount': item}
+        amount = parse_decimal(item.get('amount'), default='-1')
+        if amount <= Decimal('0'):
+            raise FiscalError(f'Renglon {index}: el importe debe ser mayor a cero')
+        description = str(item.get('description') or '').strip()[:255] or 'Venta'
+        lines.append((amount, description))
+    total = sum((amount for amount, _description in lines), Decimal('0'))
+
+    receiver = client_receiver(client)
+    voucher_type = voucher_type_for_condition(receiver['vat_condition'])
+    problems = receiver_problems(receiver, voucher_type)
+    if problems:
+        raise FiscalError('Completa los datos fiscales del cliente: ' + '; '.join(problems))
+    point_of_sale = branch_point_of_sale(branch, account=True)
+    requested = strict_requested_date(issue_date, point_of_sale, voucher_type)
+
+    with db_transaction.atomic():
+        invoice = Invoice.objects.create(
+            client=client,
+            branch=branch,
+            source=Invoice.Source.MANUAL,
+            status=Invoice.Status.DRAFT,
+            issue_date=requested or timezone.localdate(),
+            point_of_sale=point_of_sale,
+            voucher_type=voucher_type,
+            net_amount=total,
+            total_amount=total,
+            idempotency_key=f'client-invoice:{client.id}:{uuid4().hex}',
+            meta=request_date({
+                'created_by': getattr(created_by, 'username', '') if created_by else '',
+                'branch_id': branch.id if branch else None,
+                'vat_rate': str(rate),
+                'receiver': receiver,
+            }, requested, STRICT),
+        )
+        InvoiceLine.objects.bulk_create([
+            InvoiceLine(invoice=invoice, description=description, quantity=Decimal('1'), unit_price=amount, total=amount)
+            for amount, description in lines
+        ])
+
+    try:
+        return authorize_invoice(invoice)
+    except FiscalError as exc:
+        invoice.refresh_from_db()
+        if invoice.status == Invoice.Status.DRAFT:
+            invoice.status = Invoice.Status.ERROR
+            invoice.error_message = str(exc)
+            invoice.save(update_fields=['status', 'error_message', 'updated_at'])
+        return invoice
+
+
 def _next_mock_voucher_number(invoice):
     latest = (
         Invoice.objects
