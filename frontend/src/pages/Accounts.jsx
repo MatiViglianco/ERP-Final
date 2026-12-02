@@ -179,6 +179,18 @@ function formatCurrency(value) {
   return `$ ${Number(value || 0).toLocaleString('es-AR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`
 }
 
+const SHOP_NAME = 'La Carnicería de Viglianco'
+const BASE_SURCHARGE = 0.05
+const LATE_SURCHARGE = 0.1
+// Empresas y sucesiones se cargan con un nombre de relleno: se saluda a la razon social.
+const PLACEHOLDER_FIRST_NAMES = new Set(['empresa', 'sucesion'])
+
+const greetingName = (client) => {
+  const first = String(client?.first_name || '').trim()
+  if (first && !PLACEHOLDER_FIRST_NAMES.has(first.toLowerCase())) return first
+  return client?.business_name || client?.last_name || client?.full_name || 'cliente'
+}
+
 const formatPhoneDisplay = (phone) => {
   if (!phone) return ''
   let value = phone.replace(/\s+/g, '').trim()
@@ -676,42 +688,57 @@ export default function AccountsPage() {
     }
   }, [selectedTransactions, transactions])
 
-        const buildWhatsappMessage = (client, pending) => {
-    const name = client?.full_name || client?.first_name || 'cliente'
+  // Resumen por WhatsApp. Los importes van siempre con recargo: 5% a todos (costos
+  // administrativos e inflacion, pasa al 10% despues del dia 10) y 10% fijo a los
+  // clientes marcados "con recargo" (mora y financiacion).
+  const buildWhatsappMessage = (client, pending) => {
+    const name = greetingName(client)
+    const greeting = `¡Hola ${name}! 👋 Te saludamos de *${SHOP_NAME}*.`
+    const closing = `Podés abonar en efectivo en el local o por transferencia. Cualquier duda, escribinos por acá.
+¡Que tengas un excelente día! 🙌`
     if (!pending.length) {
-      return `Hola ${name}! Actualmente no registramos deudas pendientes en tu cuenta.`
+      return `${greeting}
+
+Gracias por elegirnos y confiar en nosotros. 🥩
+Te contamos que tu cuenta corriente está al día: no registramos saldos pendientes.
+
+¡Que tengas un excelente día! 🙌`
     }
+    const withRate = (rate) => pending.map((tx) => {
+      const dateObj = tx.date ? toLocalDate(tx.date) : null
+      return {
+        date: dateObj ? dateObj.toLocaleDateString('es-AR') : 'Sin fecha',
+        amount: Math.round(getRemainingValue(tx) * (1 + rate)),
+      }
+    })
+    const sum = (rows) => rows.reduce((acc, row) => acc + row.amount, 0)
+    const listLines = (rows) => rows.map((row) => `• ${row.date}: ${formatCurrency(row.amount)}`).join('\n')
+    const header = `${greeting}
+
+Gracias por elegirnos y confiar en nosotros todos los meses. 🥩
+Te compartimos el resumen de tu cuenta corriente:
+`
     if (client?.whatsapp_surcharge) {
-      // A estos clientes se les muestran los importes ya con el recargo, sin el precio original.
-      const surcharged = pending.map((tx) => {
-        const dateObj = tx.date ? toLocalDate(tx.date) : null
-        return {
-          date: dateObj ? dateObj.toLocaleDateString('es-AR') : 'Sin fecha',
-          amount: Math.round(getRemainingValue(tx) * 1.1),
-        }
-      })
-      const surchargedTotal = surcharged.reduce((acc, row) => acc + row.amount, 0)
-      return `Hola ${name}! Te compartimos el detalle de tus movimientos pendientes:
-${surcharged.map((row) => `• ${row.date}: ${formatCurrency(row.amount)}`).join('\n')}
-Total adeudado: ${formatCurrency(surchargedTotal)}.
-Avisanos cuando puedas cancelar o si necesitas ayuda.`
+      const rows = withRate(LATE_SURCHARGE)
+      return `${header}
+${listLines(rows)}
+
+*Total a abonar: ${formatCurrency(sum(rows))}*
+
+Los importes incluyen un 10% de recargo por mora y financiación de la cuenta corriente.
+
+${closing}`
     }
-    const lines = pending
-      .map((tx) => {
-        const dateObj = tx.date ? toLocalDate(tx.date) : null
-        const date = dateObj ? dateObj.toLocaleDateString('es-AR') : 'Sin fecha'
-        const remaining = formatCurrency(getRemainingValue(tx))
-        return `• ${date}: ${remaining}`
-      })
-      .join('\n')
-    const total = pending.reduce((acc, tx) => acc + getRemainingValue(tx), 0)
-    const totalWithSurcharge = total * 1.1
-    return `Hola ${name}! Te compartimos el detalle de tus movimientos pendientes:
-${lines}
-Total adeudado: ${formatCurrency(total)}.
-Total con recargo 10% (si pagas despues del 10): ${formatCurrency(totalWithSurcharge)}.
-Recorda que despues del dia 10 se aplica un recargo del 10%, asi que sumale ese extra al total si corresponde.
-Avisanos cuando puedas cancelar o si necesitas ayuda.`
+    const rows = withRate(BASE_SURCHARGE)
+    return `${header}
+${listLines(rows)}
+
+*Total a abonar hasta el día 10: ${formatCurrency(sum(rows))}*
+
+Los importes incluyen un 5% por costos administrativos y actualización por inflación.
+⚠️ A partir del día 11 el recargo pasa a ser del 10%: el total queda en *${formatCurrency(sum(withRate(LATE_SURCHARGE)))}*.
+
+${closing}`
   }
   // Lista para el resumen por WhatsApp: clientes con deuda (de la sucursal elegida, si hay
   // una), ordenados por lo que consumieron en el mes elegido.
@@ -2043,7 +2070,7 @@ const handleWhatsappMessage = async (client) => {
                 onChange={(e) => setEditForm((prev) => ({ ...prev, whatsapp_surcharge: e.target.checked }))}
               />
             )}
-            label="Mandar el resumen de WhatsApp con el recargo incluido"
+            label="Resumen de WhatsApp con 10% de recargo por mora (sin tildar va con el 5% base)"
           />
           {actionError && editDialogOpen && <Alert severity="error">{actionError}</Alert>}
         </DialogContent>

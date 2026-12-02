@@ -199,8 +199,8 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
                       <TableCell align="right">Consumo del mes</TableCell>
                       <TableCell align="right">Deuda</TableCell>
                       <TableCell align="center">
-                        <Tooltip title="El mensaje muestra los importes ya con el recargo del 10%">
-                          <span>Con recargo</span>
+                        <Tooltip title="Tildado: importes con 10% por mora y financiacion. Sin tildar: 5% (pasa al 10% despues del dia 10)">
+                          <span>Recargo 10%</span>
                         </Tooltip>
                       </TableCell>
                     </TableRow>
@@ -272,7 +272,7 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
                 <Typography fontWeight={700}>{current.full_name}</Typography>
                 <Typography variant="body2" color="text.secondary">
                   Debe {formatCurrency(current.debt)} · {current.phone}
-                  {current.whatsapp_surcharge ? ' · con recargo' : ''}
+                  {current.whatsapp_surcharge ? ' · recargo 10%' : ' · recargo 5%'}
                 </Typography>
                 {prepared?.id === current.id && prepared.error && (
                   <Alert severity="warning" sx={{ mt: 1 }}>{prepared.error}</Alert>
