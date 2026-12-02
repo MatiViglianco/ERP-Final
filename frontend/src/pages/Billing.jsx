@@ -28,6 +28,7 @@ import InvoicesPanel from './billing/InvoicesPanel.jsx'
 import CouponsPanel from './billing/CouponsPanel.jsx'
 import ManualInvoicesPanel from './billing/ManualInvoicesPanel.jsx'
 import AccountInvoicePanel from './billing/AccountInvoicePanel.jsx'
+import ClientInvoicePanel from './billing/ClientInvoicePanel.jsx'
 import PaymentsPanel from './billing/PaymentsPanel.jsx'
 import TerminalsPanel from './billing/TerminalsPanel.jsx'
 import InvoiceDetailDrawer from './billing/InvoiceDetailDrawer.jsx'
@@ -43,7 +44,7 @@ const API_ARCA_STATUS = `${API_BASE}/billing/arca/status/`
 // Mientras la pagina esta abierta se vuelve a consultar ARCA para ver cuando vuelve.
 const ARCA_STATUS_POLL_MS = 60000
 
-const TABS = ['comprobantes', 'cupones', 'manuales', 'cuenta', 'cobros', 'terminales']
+const TABS = ['comprobantes', 'cupones', 'manuales', 'cliente', 'cuenta', 'cobros', 'terminales']
 const TAB_STORAGE_KEY = 'billing.tab'
 
 function readStoredTab() {
@@ -287,6 +288,7 @@ export default function BillingPage() {
             <Tab value="comprobantes" label={<TabLabel label="Comprobantes" count={failedInvoices} color="error" hint="con error" />} />
             <Tab value="cupones" label={<TabLabel label="Cupones posnet" count={candidates.length} color="warning" hint="sin facturar" />} />
             <Tab value="manuales" label="Facturas manuales" />
+            <Tab value="cliente" label="Factura a cliente" />
             <Tab value="cuenta" label="Cuenta corriente" />
             <Tab value="cobros" label="Cobros" />
             <Tab value="terminales" label="Terminales" />
@@ -307,6 +309,16 @@ export default function BillingPage() {
               branchId={branchId}
               onBranchChange={setBranchId}
               monthInvoiced={summary?.invoices?.authorized_total}
+              onDone={refresh}
+              {...panelProps}
+            />
+          )}
+          {tab === 'cliente' && (
+            <ClientInvoicePanel
+              arcaStatus={arcaStatus}
+              branches={branches}
+              branchId={branchId}
+              onBranchChange={setBranchId}
               onDone={refresh}
               {...panelProps}
             />
