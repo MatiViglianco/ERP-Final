@@ -17,6 +17,9 @@ import {
   IconButton,
   InputAdornment,
   LinearProgress,
+  ListItemIcon,
+  ListItemText,
+  Menu,
   MenuItem,
   Pagination,
   Stack,
@@ -47,7 +50,8 @@ import { API_BASE } from '../config'
 import useBranches from '../hooks/useBranches.js'
 import { TAX_ID_TYPES, VAT_CONDITIONS } from './billing/format'
 import WhatsappQueueDialog from './billing/WhatsappQueueDialog.jsx'
-import { whatsappUrl } from '../utils/whatsapp'
+import CheckIcon from '@mui/icons-material/Check'
+import { WHATSAPP_WEB_TAB, detachOpener, readWhatsappOpenIn, storeWhatsappOpenIn, whatsappUrl } from '../utils/whatsapp'
 
 const API_ACCOUNTS = `${API_BASE}/accounts/clients/`
 const API_ACCOUNT_DETAIL = (id) => `${API_BASE}/accounts/clients/${id}/`
@@ -288,6 +292,7 @@ export default function AccountsPage() {
   const [editDateLoading, setEditDateLoading] = useState(false)
   const [whatsappQueueOpen, setWhatsappQueueOpen] = useState(false)
   const [whatsappLoadingId, setWhatsappLoadingId] = useState(null)
+  const [whatsappMenu, setWhatsappMenu] = useState(null) // { anchor, client }
 
   useEffect(() => {
     setBranchId(searchParams.get('branch_id') || '')
@@ -804,14 +809,18 @@ ${closing}`
     }
   }, [authFetch, branchId]) // buildWhatsappMessage no usa estado, no hace falta como dependencia
 
-const handleWhatsappMessage = async (client) => {
+  // Resumen de toda la deuda de un cliente, en la app o en WhatsApp Web (se recuerda la eleccion).
+  const handleWhatsappMessage = async (client, openIn = readWhatsappOpenIn()) => {
     if (!client?.phone) return
     const phoneDigits = normalizePhoneDigits(client.phone)
     if (!phoneDigits) {
       setActionError('El número de WhatsApp no es válido.')
       return
     }
+    storeWhatsappOpenIn(openIn)
     setActionError('')
+    // La ventana se abre ya (dentro del clic) para que el navegador no la bloquee.
+    const win = window.open('', openIn === 'web' ? WHATSAPP_WEB_TAB : '_blank')
     setWhatsappLoadingId(client.id)
     try {
       const params = new URLSearchParams({ limit: '500', offset: '0' })
@@ -821,8 +830,15 @@ const handleWhatsappMessage = async (client) => {
       if (!resp.ok) throw new Error(data.detail || 'No se pudo obtener el detalle para WhatsApp')
       const pending = (data.transactions || []).filter((tx) => getRemainingValue(tx) > 0)
       const message = buildWhatsappMessage(data.client || client, pending)
-      window.open(whatsappUrl(phoneDigits, message), '_blank', 'noopener,noreferrer')
+      const url = whatsappUrl(phoneDigits, message, openIn)
+      if (win) {
+        detachOpener(win)
+        win.location.href = url
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer')
+      }
     } catch (err) {
+      win?.close()
       setActionError(err.message)
     } finally {
       setWhatsappLoadingId(null)
@@ -1208,7 +1224,7 @@ const handleWhatsappMessage = async (client) => {
                           size="small"
                           onClick={(e) => {
                             e.stopPropagation()
-                            handleWhatsappMessage(client)
+                            setWhatsappMenu({ anchor: e.currentTarget, client })
                           }}
                           disabled={whatsappLoadingId === client.id}
                           aria-label="Enviar WhatsApp"
@@ -1908,6 +1924,32 @@ const handleWhatsappMessage = async (client) => {
         prepareMessage={prepareQueueMessage}
         onToggleSurcharge={toggleClientSurcharge}
       />
+
+      <Menu
+        anchorEl={whatsappMenu?.anchor || null}
+        open={Boolean(whatsappMenu)}
+        onClose={() => setWhatsappMenu(null)}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {[
+          { value: 'app', label: 'Abrir en la app de WhatsApp' },
+          { value: 'web', label: 'Abrir en WhatsApp Web' },
+        ].map((option) => (
+          <MenuItem
+            key={option.value}
+            onClick={() => {
+              const client = whatsappMenu?.client
+              setWhatsappMenu(null)
+              handleWhatsappMessage(client, option.value)
+            }}
+          >
+            <ListItemIcon>
+              {readWhatsappOpenIn() === option.value && <CheckIcon fontSize="small" />}
+            </ListItemIcon>
+            <ListItemText>{option.label}</ListItemText>
+          </MenuItem>
+        ))}
+      </Menu>
 
       <Dialog
         open={newClientDialogOpen}

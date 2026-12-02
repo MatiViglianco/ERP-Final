@@ -31,7 +31,7 @@ import SkipNextIcon from '@mui/icons-material/SkipNext'
 import SearchIcon from '@mui/icons-material/Search'
 import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 import { formatCurrency } from './format'
-import { readWhatsappOpenIn, storeWhatsappOpenIn, whatsappUrl } from '../../utils/whatsapp'
+import { WHATSAPP_WEB_TAB, detachOpener, readWhatsappOpenIn, storeWhatsappOpenIn, whatsappUrl } from '../../utils/whatsapp'
 
 const STORAGE_PREFIX = 'wa-queue-sent-'
 
@@ -48,9 +48,6 @@ function phoneProblem(client) {
   if (digits.length < 10) return 'Teléfono incompleto'
   return ''
 }
-
-// Con WhatsApp Web todos los chats se abren en la misma pestana.
-const WEB_TAB_NAME = 'erp-whatsapp-web'
 
 function normalizeText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -221,8 +218,8 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
     const url = whatsappUrl(prepared.phone, prepared.text, openIn)
     if (openIn === 'web') {
       // Misma pestana para todos los clientes: no se juntan pestanas de WhatsApp Web.
-      const tab = window.open(url, WEB_TAB_NAME)
-      if (tab) tab.opener = null
+      const tab = window.open(url, WHATSAPP_WEB_TAB)
+      if (tab) detachOpener(tab)
     } else {
       window.open(url, '_blank', 'noopener,noreferrer')
     }
