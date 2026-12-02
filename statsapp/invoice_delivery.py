@@ -1,6 +1,6 @@
 """Envio de comprobantes al cliente por correo (PDF adjunto) o WhatsApp (link al PDF).
 
-WhatsApp se abre desde el navegador con wa.me: el ERP arma el mensaje y el link
+WhatsApp se abre desde el navegador (api.whatsapp.com o WhatsApp Web): el ERP arma el mensaje y el link
 publico al PDF, y el envio lo confirma la persona en su WhatsApp. Cada envio queda
 registrado en ``invoice.meta['sent']``.
 """

@@ -20,6 +20,8 @@ import {
   TableHead,
   TableRow,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Tooltip,
   Typography,
 } from '@mui/material'
@@ -29,6 +31,7 @@ import SkipNextIcon from '@mui/icons-material/SkipNext'
 import SearchIcon from '@mui/icons-material/Search'
 import WarningAmberIcon from '@mui/icons-material/WarningAmber'
 import { formatCurrency } from './format'
+import { readWhatsappOpenIn, storeWhatsappOpenIn, whatsappUrl } from '../../utils/whatsapp'
 
 const STORAGE_PREFIX = 'wa-queue-sent-'
 
@@ -45,6 +48,9 @@ function phoneProblem(client) {
   if (digits.length < 10) return 'Teléfono incompleto'
   return ''
 }
+
+// Con WhatsApp Web todos los chats se abren en la misma pestana.
+const WEB_TAB_NAME = 'erp-whatsapp-web'
 
 function normalizeText(value) {
   return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
@@ -108,6 +114,7 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
   const [sortBy, setSortBy] = useState('consumption')
   // Clientes a los que esta vez se les manda toda la deuda y no solo lo del mes.
   const [totalIds, setTotalIds] = useState(new Set())
+  const [openIn, setOpenIn] = useState(readWhatsappOpenIn)
   const preparingFor = useRef(null)
 
   useEffect(() => {
@@ -203,9 +210,22 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
     })
   }
 
+  const changeOpenIn = (_event, value) => {
+    if (!value) return
+    setOpenIn(value)
+    storeWhatsappOpenIn(value)
+  }
+
   const openCurrent = () => {
-    if (!current || prepared?.id !== current.id || !prepared.url) return
-    window.open(prepared.url, '_blank', 'noopener,noreferrer')
+    if (!current || prepared?.id !== current.id || !prepared.text) return
+    const url = whatsappUrl(prepared.phone, prepared.text, openIn)
+    if (openIn === 'web') {
+      // Misma pestana para todos los clientes: no se juntan pestanas de WhatsApp Web.
+      const tab = window.open(url, WEB_TAB_NAME)
+      if (tab) tab.opener = null
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
     markSent(current)
   }
 
@@ -368,6 +388,18 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
 
         {phase === 'send' && (
           <Stack spacing={2}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
+              <Typography variant="body2" color="text.secondary">Abrir en</Typography>
+              <ToggleButtonGroup size="small" exclusive value={openIn} onChange={changeOpenIn} aria-label="Abrir WhatsApp en">
+                <ToggleButton value="app">App de WhatsApp</ToggleButton>
+                <ToggleButton value="web">WhatsApp Web</ToggleButton>
+              </ToggleButtonGroup>
+              <Typography variant="caption" color="text.secondary">
+                {openIn === 'web'
+                  ? 'Cada chat se abre en la misma pestaña de WhatsApp Web.'
+                  : 'Abre la app instalada (en la PC el navegador pregunta si abrirla).'}
+              </Typography>
+            </Stack>
             <Box>
               <Stack direction="row" justifyContent="space-between" sx={{ mb: 0.5 }}>
                 <Typography variant="caption">Enviados: {doneCount} de {queue.length}</Typography>
@@ -381,7 +413,7 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
                   Debe {formatCurrency(current.debt)} · {current.phone}
                   {current.whatsapp_surcharge ? ' · recargo 10%' : ' · recargo 5%'}
                 </Typography>
-                {prepared?.id === current.id && prepared.url && (
+                {prepared?.id === current.id && prepared.text && (
                   <Typography variant="body2" sx={{ mt: 0.5 }}>
                     Resumen: {prepared.scope === 'month' ? `compras de ${monthLabel(month)}` : 'deuda total'} por{' '}
                     {formatCurrency(prepared.amount)} (sin recargo)
@@ -397,7 +429,7 @@ export default function WhatsappQueueDialog({ open, onClose, loadClients, prepar
                     color="success"
                     startIcon={<WhatsAppIcon />}
                     onClick={openCurrent}
-                    disabled={preparing || !prepared?.url || prepared.id !== current.id}
+                    disabled={preparing || !prepared?.text || prepared.id !== current.id}
                   >
                     {preparing ? 'Preparando mensaje...' : `Abrir WhatsApp de ${current.first_name || current.full_name}`}
                   </Button>
