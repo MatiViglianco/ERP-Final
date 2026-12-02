@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { API_BASE } from '../config'
 
 const API_BRANCHES = `${API_BASE}/branches/`
@@ -7,6 +7,8 @@ export default function useBranches(authFetch) {
   const [branches, setBranches] = useState([])
   const [branchesLoading, setBranchesLoading] = useState(false)
   const [branchesError, setBranchesError] = useState('')
+  const [version, setVersion] = useState(0)
+  const reloadBranches = useCallback(() => setVersion((value) => value + 1), [])
 
   useEffect(() => {
     let active = true
@@ -26,7 +28,7 @@ export default function useBranches(authFetch) {
     }
     loadBranches()
     return () => { active = false }
-  }, [authFetch])
+  }, [authFetch, version])
 
-  return { branches, branchesLoading, branchesError }
+  return { branches, branchesLoading, branchesError, reloadBranches }
 }

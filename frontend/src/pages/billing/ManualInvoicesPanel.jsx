@@ -8,6 +8,7 @@ import {
   DialogContentText,
   DialogTitle,
   FormControl,
+  FormHelperText,
   IconButton,
   InputLabel,
   MenuItem,
@@ -37,7 +38,9 @@ import {
   formatMoney,
   isRealVoucher,
   parseAmount,
+  pointOfSaleFor,
   splitAmount,
+  usesBranchPointsOfSale,
 } from './format'
 import useDateLimits, { dateLimitsHelp } from './useDateLimits'
 
@@ -45,7 +48,9 @@ const API_MANUAL_INVOICES = `${API_BASE}/billing/manual-invoices/`
 const EMPTY_ROW = { amount: '', description: '' }
 const MAX_ROWS = 100
 
-export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, monthInvoiced, onDone, notify, busy, setBusy }) {
+export default function ManualInvoicesPanel({
+  arcaStatus, authFetch, branches = [], branchId, onBranchChange, monthInvoiced, onDone, notify, busy, setBusy,
+}) {
   const [rows, setRows] = useState([{ ...EMPTY_ROW }])
   const [vatRate, setVatRate] = useState('10.5')
   const [splitTotal, setSplitTotal] = useState('')
@@ -54,7 +59,12 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [issueDate, setIssueDate] = useState(currentIsoDate())
   const [limitsRefresh, setLimitsRefresh] = useState(0)
-  const { limits, error: limitsError } = useDateLimits(authFetch, arcaStatus?.point_of_sale, 6, limitsRefresh)
+  const byBranch = usesBranchPointsOfSale(branches)
+  const pointOfSale = pointOfSaleFor(arcaStatus, branches, branchId)
+  const branchName = branches.find((branch) => String(branch.id) === String(branchId))?.name
+  const needsBranch = (byBranch || branches.length > 1) && !branchId
+  const missingPointOfSale = byBranch && Boolean(branchId) && !pointOfSale
+  const { limits, error: limitsError } = useDateLimits(authFetch, pointOfSale, 6, limitsRefresh)
   const dateOutOfRange = Boolean(limits && (issueDate < limits.min_date || issueDate > limits.max_date))
 
   const amounts =useMemo(() => rows.map((row) => parseAmount(row.amount)), [rows])
@@ -225,6 +235,30 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
         <Paper variant="outlined" sx={{ p: 2, alignSelf: 'start', position: { md: 'sticky' }, top: { md: 16 } }}>
           <Stack spacing={1.5}>
             <Typography variant="subtitle2" fontWeight={700}>Resumen</Typography>
+            {branches.length > 0 && (
+              <FormControl size="small" fullWidth error={needsBranch || missingPointOfSale}>
+                <InputLabel id="manual-branch">Sucursal</InputLabel>
+                <Select
+                  labelId="manual-branch"
+                  label="Sucursal"
+                  value={branchId || ''}
+                  onChange={(event) => onBranchChange?.(event.target.value)}
+                >
+                  {branches.map((branch) => (
+                    <MenuItem key={branch.id} value={String(branch.id)}>
+                      {branch.name}{branch.point_of_sale ? ` · PV ${branch.point_of_sale}` : ''}
+                    </MenuItem>
+                  ))}
+                </Select>
+                <FormHelperText>
+                  {needsBranch
+                    ? 'Elegí el local de la venta'
+                    : missingPointOfSale
+                      ? 'Esta sucursal no tiene punto de venta: cargalo en Terminales'
+                      : pointOfSale ? `Sale con el punto de venta ${pointOfSale}` : ' '}
+                </FormHelperText>
+              </FormControl>
+            )}
             <Stack direction="row" justifyContent="space-between">
               <Typography variant="body2" color="text.secondary">Facturas</Typography>
               <Typography variant="body2">{filledCount}</Typography>
@@ -263,7 +297,7 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
               variant="contained"
               size="large"
               startIcon={<ReceiptLongIcon />}
-              disabled={busy || invalid || total <= 0 || arcaBlocked || dateOutOfRange}
+              disabled={busy || invalid || total <= 0 || arcaBlocked || dateOutOfRange || needsBranch || missingPointOfSale}
               onClick={() => setConfirmOpen(true)}
             >
               Emitir {filledCount} factura(s)
@@ -279,7 +313,9 @@ export default function ManualInvoicesPanel({ arcaStatus, authFetch, branchId, m
         <DialogTitle>Confirmar facturas manuales</DialogTitle>
         <DialogContent>
           <DialogContentText>
-            Se van a emitir {filledCount} Factura(s) B a consumidor final por un total de {formatMoney(total)} con{' '}
+            Se van a emitir {filledCount} Factura(s) B a consumidor final
+            {pointOfSale ? ` en el punto de venta ${pointOfSale}${branchName ? ` (${branchName})` : ''}` : ''} por un total
+            de {formatMoney(total)} con{' '}
             {vatRate.replace('.', ',')}% de IVA incluido, con fecha {formatDate(issueDate)}.
             {isRealVoucher(arcaStatus)
               ? ' Son comprobantes reales: una vez autorizados solo se anulan con nota de credito.'

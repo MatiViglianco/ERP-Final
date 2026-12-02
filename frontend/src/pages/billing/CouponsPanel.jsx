@@ -38,14 +38,16 @@ import {
   formatMoney,
   isRealVoucher,
   normalizeText,
+  pointOfSaleFor,
   statusColor,
   useClientPagination,
+  usesBranchPointsOfSale,
 } from './format'
 import useDateLimits from './useDateLimits'
 
 const API_GETNET_INVOICES = `${API_BASE}/billing/getnet/invoices/`
 
-export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone, notify, busy, setBusy }) {
+export default function CouponsPanel({ candidates, arcaStatus, branches = [], authFetch, onDone, notify, busy, setBusy }) {
   const [search, setSearch] = useState('')
   const [day, setDay] = useState('')
   const [selected, setSelected] = useState(new Set())
@@ -53,12 +55,8 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [dateMode, setDateMode] = useState('today')
   const [limitsRefresh, setLimitsRefresh] = useState(0)
-  const { limits, error: limitsError } = useDateLimits(
-    authFetch,
-    dateMode === 'coupon' ? arcaStatus?.point_of_sale : null,
-    6,
-    limitsRefresh,
-  )
+  const byBranch = usesBranchPointsOfSale(branches)
+  const couponPointOfSale = (item) => pointOfSaleFor(arcaStatus, branches, item.branch?.id)
 
   const days = useMemo(() => [...new Set(candidates.map((item) => item.date))].sort(), [candidates])
 
@@ -81,6 +79,15 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
     [candidates, selected],
   )
   const selectedTotal = selectedItems.reduce((acc, item) => acc + Number(item.amount || 0), 0)
+  // Cada cupon sale con el punto de venta del local de su terminal.
+  const selectedPoints = [...new Set(selectedItems.map(couponPointOfSale).filter(Boolean))]
+  const withoutPointOfSale = byBranch ? selectedItems.filter((item) => !couponPointOfSale(item)).length : 0
+  const { limits, error: limitsError } = useDateLimits(
+    authFetch,
+    dateMode === 'coupon' ? (selectedPoints.length === 1 ? selectedPoints[0] : arcaStatus?.point_of_sale) : null,
+    6,
+    limitsRefresh,
+  )
   const filteredTotal = filtered.reduce((acc, item) => acc + Number(item.amount || 0), 0)
   const pageAllSelected = pageItems.length > 0 && pageItems.every((item) => selected.has(item.id))
   const pageSomeSelected = pageItems.some((item) => selected.has(item.id))
@@ -235,7 +242,16 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
                 <TableCell sx={{ textTransform: 'capitalize' }}>
                   {[item.brand, item.card_last_four && `**** ${item.card_last_four}`].filter(Boolean).join(' ') || '-'}
                 </TableCell>
-                <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>{item.terminal?.code || '-'}</TableCell>
+                <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                  {item.terminal?.code || '-'}
+                  {byBranch && (
+                    <Typography variant="caption" color={couponPointOfSale(item) ? 'text.secondary' : 'error'} component="div">
+                      {couponPointOfSale(item)
+                        ? `${item.branch?.name} · PV ${couponPointOfSale(item)}`
+                        : 'Sin sucursal: asignala en Terminales'}
+                    </Typography>
+                  )}
+                </TableCell>
                 <TableCell>
                   {item.invoice_status ? (
                     <Stack spacing={0.5} alignItems="flex-start">
@@ -336,6 +352,9 @@ export default function CouponsPanel({ candidates, arcaStatus, authFetch, onDone
             {isRealVoucher(arcaStatus)
               ? ' Son comprobantes reales: una vez autorizados solo se anulan con nota de credito.'
               : ' Ambiente de prueba: los comprobantes no tienen validez fiscal.'}
+            {selectedPoints.length > 0 && ` Punto de venta: ${selectedPoints.join(' y ')}, segun el local de cada terminal.`}
+            {withoutPointOfSale > 0
+              && ` ${withoutPointOfSale} cupon(es) son de terminales sin sucursal y no se van a facturar hasta asignarlas.`}
           </DialogContentText>
         </DialogContent>
         <DialogActions>

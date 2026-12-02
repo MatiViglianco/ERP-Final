@@ -31,6 +31,7 @@ from .models import (
     AccountClient,
     AccountTransaction,
     BankTransaction,
+    Branch,
     ExternalEvent,
     Invoice,
     InvoiceAccountTransaction,
@@ -173,6 +174,14 @@ def pending_account_transactions(client, branch=None):
     return queryset.order_by('date', 'created_at', 'id')
 
 
+def _preview_branch(transactions, branch):
+    """Sucursal de la factura: la elegida o, si no se eligio, la de los movimientos (si es una sola)."""
+    if branch is not None:
+        return branch
+    branches = {tx.branch_id: tx.branch for tx in transactions}
+    return next(iter(branches.values())) if len(branches) == 1 else None
+
+
 def account_invoice_preview(client, branch=None):
     transactions = list(pending_account_transactions(client, branch=branch).select_related('branch'))
     total = sum((tx.remaining_amount for tx in transactions), Decimal('0'))
@@ -183,7 +192,7 @@ def account_invoice_preview(client, branch=None):
             'external_id': client.external_id,
             'total_debt': float(client.total_debt or 0),
         },
-        'invoice_plan': account_invoice_plan(client),
+        'invoice_plan': account_invoice_plan(client, branch=_preview_branch(transactions, branch)),
         'branch': {
             'id': branch.id,
             'name': branch.name,
@@ -217,12 +226,41 @@ def account_point_of_sale():
     return int(getattr(settings, 'ARCA_ACCOUNT_POINT_OF_SALE', 0) or 0) or _default_point_of_sale()
 
 
-def account_invoice_plan(client):
+def points_of_sale_by_branch():
+    """True cuando cada local factura con su propio punto de venta (cargado en la sucursal)."""
+    return Branch.objects.filter(active=True, point_of_sale__isnull=False, point_of_sale__gt=0).exists()
+
+
+def branch_point_of_sale(branch, account=False, missing_branch_detail=None):
+    """Punto de venta con el que se factura una venta de la sucursal.
+
+    Si las sucursales tienen punto de venta propio, cada factura sale con el de su
+    local (asi el numero dice de que local es) y sin sucursal no se puede facturar.
+    Si ninguna lo tiene, se usan los de la configuracion: uno para consumidor
+    final y otro para clientes de cuenta corriente.
+    """
+    if branch is not None and branch.point_of_sale:
+        return int(branch.point_of_sale)
+    if points_of_sale_by_branch():
+        if branch is None:
+            raise FiscalError(missing_branch_detail or 'Elegi la sucursal: cada local factura con su punto de venta')
+        raise FiscalError(f'La sucursal {branch.name} no tiene punto de venta de ARCA cargado')
+    return account_point_of_sale() if account else _default_point_of_sale()
+
+
+def account_invoice_plan(client, branch=None):
     """Que comprobante le corresponde al cliente y que le falta para emitirlo."""
     receiver = client_receiver(client)
     voucher_type = voucher_type_for_condition(receiver['vat_condition'])
+    point_of_sale_error = ''
+    try:
+        point_of_sale = branch_point_of_sale(branch, account=True)
+    except FiscalError as exc:
+        point_of_sale = None
+        point_of_sale_error = str(exc)
     return {
-        'point_of_sale': account_point_of_sale(),
+        'point_of_sale': point_of_sale,
+        'point_of_sale_error': point_of_sale_error,
         'voucher_type': voucher_type,
         'letter': voucher_letter(voucher_type),
         'receiver': receiver_payload(receiver),
@@ -240,7 +278,20 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
     problems = receiver_problems(receiver, voucher_type)
     if problems:
         raise FiscalError('Completa los datos fiscales del cliente: ' + '; '.join(problems))
-    requested = strict_requested_date(issue_date, account_point_of_sale(), voucher_type)
+    if branch is None:
+        tx_branches = list(
+            pending_account_transactions(client)
+            .filter(external_id__in=transaction_ids)
+            .order_by()
+            .values_list('branch_id', flat=True)
+            .distinct()
+        )
+        if len(tx_branches) == 1 and tx_branches[0]:
+            branch = Branch.objects.get(pk=tx_branches[0])
+    point_of_sale = branch_point_of_sale(
+        branch, account=True, missing_branch_detail='Elegi la sucursal de los movimientos a facturar',
+    )
+    requested = strict_requested_date(issue_date, point_of_sale, voucher_type)
 
     with db_transaction.atomic():
         txs = list(
@@ -271,7 +322,7 @@ def create_account_invoice(client, transaction_ids, authorize=False, created_by=
             source=Invoice.Source.ACCOUNT,
             status=Invoice.Status.DRAFT,
             issue_date=requested or timezone.localdate(),
-            point_of_sale=account_point_of_sale(),
+            point_of_sale=point_of_sale,
             voucher_type=voucher_type,
             net_amount=total,
             total_amount=total,
@@ -646,11 +697,22 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
         if invoice and invoice.status not in GETNET_RETRYABLE_INVOICE_STATUSES:
             raise FiscalError('El cupon tiene una factura anulada; revisala antes de volver a facturar')
         requested = _coupon_requested_date(payment, date_mode)
+        terminal = f'La terminal {payment.terminal.code}' if payment.terminal else 'El cupon'
+        point_of_sale = branch_point_of_sale(
+            payment.branch,
+            missing_branch_detail=f'{terminal} no tiene sucursal: asignala en Terminales para facturar con su punto de venta',
+        )
         if invoice:
             meta = dict(invoice.meta or {})
             meta['vat_rate'] = str(vat_rate)
             invoice.meta = request_date(meta, requested, ADJUST)
-            invoice.save(update_fields=['meta', 'updated_at'])
+            update_fields = ['meta', 'updated_at']
+            if invoice.point_of_sale != point_of_sale and _never_sent_to_arca(invoice):
+                # La terminal se asigno (o cambio) de sucursal despues del intento fallido.
+                invoice.point_of_sale = point_of_sale
+                invoice.branch = payment.branch
+                update_fields += ['point_of_sale', 'branch']
+            invoice.save(update_fields=update_fields)
             return invoice
 
         invoice = Invoice.objects.create(
@@ -658,7 +720,7 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
             source=Invoice.Source.GETNET,
             status=Invoice.Status.DRAFT,
             issue_date=requested or timezone.localdate(),
-            point_of_sale=_default_point_of_sale(),
+            point_of_sale=point_of_sale,
             voucher_type=int(getattr(settings, 'ARCA_GETNET_VOUCHER_TYPE', 6) or 6),
             total_amount=payment.amount,
             net_amount=payment.amount,
@@ -681,6 +743,11 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
         payment.invoice = invoice
         payment.save(update_fields=['invoice', 'updated_at'])
         return invoice
+
+
+def _never_sent_to_arca(invoice):
+    """Sin numero ni pedido de CAE en curso: se le puede cambiar el punto de venta."""
+    return not invoice.voucher_number and not (invoice.meta or {}).get('arca_pending_number')
 
 
 def create_getnet_invoices(payment_ids, vat_rate=None, created_by=None, date_mode='today'):
@@ -756,7 +823,8 @@ def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None, i
         parsed.append((amount, description))
 
     voucher_type = int(getattr(settings, 'ARCA_GETNET_VOUCHER_TYPE', 6) or 6)
-    requested = strict_requested_date(issue_date, _default_point_of_sale(), voucher_type)
+    point_of_sale = branch_point_of_sale(branch)
+    requested = strict_requested_date(issue_date, point_of_sale, voucher_type)
     username = getattr(created_by, 'username', '') if created_by else ''
     results = []
     for index, (amount, description) in enumerate(parsed, start=1):
@@ -767,7 +835,7 @@ def create_manual_invoices(items, vat_rate=None, branch=None, created_by=None, i
                 source=Invoice.Source.MANUAL,
                 status=Invoice.Status.DRAFT,
                 issue_date=requested or timezone.localdate(),
-                point_of_sale=_default_point_of_sale(),
+                point_of_sale=point_of_sale,
                 voucher_type=voucher_type,
                 total_amount=amount,
                 net_amount=amount,

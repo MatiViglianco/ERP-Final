@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     branches,
+    branch_detail,
     upload_csv,
     stats,
     list_filters,
@@ -78,6 +79,7 @@ from .salary_views import (
 
 urlpatterns = [
     path('branches/', branches, name='branches'),
+    path('branches/<int:pk>/', branch_detail, name='branch_detail'),
     path('upload/', upload_csv, name='upload_csv'),
     path('stats/', stats, name='stats'),
     path('filters/', list_filters, name='filters'),

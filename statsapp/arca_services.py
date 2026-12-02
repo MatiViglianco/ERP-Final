@@ -32,7 +32,7 @@ from .arca_client import (
 )
 from .fiscal_receivers import ANONYMOUS_RECEIVER, DOC_TYPE_ANONYMOUS, receiver_problems
 from .invoice_dates import IssueDateError, resolve_issue_date
-from .models import ArcaAccessTicket, ArcaSequence, Invoice
+from .models import ArcaAccessTicket, ArcaSequence, Branch, Invoice
 
 CENT = Decimal('0.01')
 TICKET_SAFETY_MARGIN = timedelta(minutes=10)
@@ -402,6 +402,10 @@ def arca_status():
         'auto_retry_seconds': int(getattr(settings, 'ARCA_AUTO_RETRY_SECONDS', 0) or 0),
         'email_configured': _email_configured(),
         'pending_retry': {'count': 0, 'total': 0.0},
+        'branch_points_of_sale': [
+            {'id': branch.id, 'number': branch.number, 'name': branch.name, 'point_of_sale': branch.point_of_sale}
+            for branch in Branch.objects.filter(active=True).order_by('number', 'name')
+        ],
     }
     if provider != 'wsfe':
         data['error'] = 'ARCA_PROVIDER no es wsfe: las facturas se simulan y no tienen validez fiscal'
