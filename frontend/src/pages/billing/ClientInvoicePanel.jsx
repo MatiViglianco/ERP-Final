@@ -78,7 +78,8 @@ export default function ClientInvoicePanel({
     const timer = window.setTimeout(async () => {
       setSearching(true)
       try {
-        const params = new URLSearchParams({ limit: '30', status: 'active' })
+        // Sin filtro de estado: el estado es de la deuda (vencido, pagado...) y se factura igual.
+        const params = new URLSearchParams({ limit: '30' })
         if (search.trim()) params.set('search', search.trim())
         const resp = await authFetch(`${API_ACCOUNTS}?${params.toString()}`)
         const data = await resp.json()
