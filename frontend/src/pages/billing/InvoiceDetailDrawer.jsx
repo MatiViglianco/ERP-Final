@@ -282,7 +282,7 @@ export default function InvoiceDetailDrawer({ invoiceId, onClose, authFetch, arc
               {realVoucher
                 ? ' Es un comprobante real ante ARCA y no se puede deshacer.'
                 : ' Ambiente de prueba: el comprobante no tiene validez fiscal.'}
-              {invoice?.source === 'getnet' ? ' El cupon vuelve a quedar disponible para facturar.' : ''}
+              {['getnet', 'clover'].includes(invoice?.source) ? ' El cupon vuelve a quedar disponible para facturar.' : ''}
               {invoice?.source === 'account' ? ' Los movimientos de cuenta corriente vuelven a quedar disponibles para facturar.' : ''}
             </DialogContentText>
             <TextField

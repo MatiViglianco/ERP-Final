@@ -14,14 +14,10 @@ test('importa Getnet y muestra la terminal separada en facturacion', async ({ pa
   await expect(page.getByText('Viglianco ERP')).toBeVisible()
   await page.getByRole('banner').getByRole('link', { name: 'Cargar' }).click()
   await expect(page.getByRole('heading', { name: 'Cargar datos' })).toBeVisible()
-  await page.getByTestId('getnet-csv-input').setInputFiles(path.join(dirname, 'fixtures', 'getnet-transactions.csv'))
+  await page.getByTestId('pos-csv-input').setInputFiles(path.join(dirname, 'fixtures', 'getnet-transactions.csv'))
+  await page.getByRole('button', { name: 'Subir cobros' }).click()
 
-  const getnetCard = page.getByRole('heading', { name: 'Transacciones Getnet (CSV)' }).locator('..')
-  await getnetCard.getByLabel('Sucursal').click()
-  await page.getByRole('option', { name: 'E2E Central' }).click()
-  await page.getByRole('button', { name: 'Subir transacciones Getnet' }).click()
-
-  await expect(page.getByRole('alert')).toContainText('Importacion Getnet completada: 1 nuevas, 0 actualizadas')
+  await expect(page.getByRole('alert')).toContainText('Getnet: 1 nuevos, 0 actualizados')
 
   await page.getByRole('banner').getByRole('link', { name: 'Facturacion' }).click()
   await expect(page.getByRole('heading', { name: 'Facturacion' })).toBeVisible()

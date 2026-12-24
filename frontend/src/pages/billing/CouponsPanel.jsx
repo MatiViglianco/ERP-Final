@@ -274,7 +274,7 @@ export default function CouponsPanel({ candidates, arcaStatus, branches = [], au
                     <Typography color="text.secondary">
                       {candidates.length
                         ? 'Ningun cupon coincide con los filtros.'
-                        : 'No hay cupones pendientes de facturar en el periodo. Importa el CSV de Getnet desde Cargar.'}
+                        : 'No hay cupones pendientes de facturar en el periodo. Importa el CSV de Clover desde Cargar.'}
                     </Typography>
                   </Box>
                 </TableCell>

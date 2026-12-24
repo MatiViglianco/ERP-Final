@@ -11,6 +11,7 @@ export const VAT_RATES = [
 ]
 
 export const PAYMENT_SOURCES = [
+  { value: 'clover', label: 'Clover' },
   { value: 'getnet', label: 'Getnet' },
   { value: 'santander', label: 'Santander' },
   { value: 'bancon', label: 'Bancor' },
@@ -46,7 +47,8 @@ export const INVOICE_STATUSES = [
 ]
 
 export const INVOICE_SOURCES = [
-  { value: 'getnet', label: 'Posnet' },
+  { value: 'clover', label: 'Posnet Clover' },
+  { value: 'getnet', label: 'Posnet Getnet' },
   { value: 'manual', label: 'Manual' },
   { value: 'account', label: 'Cuenta corriente' },
 ]
@@ -95,7 +97,7 @@ export function formatVoucher(invoice) {
 
 export function invoiceClientLabel(invoice) {
   if (invoice?.client_name) return invoice.client_name
-  return ['getnet', 'manual'].includes(invoice?.source) ? 'Consumidor final' : '-'
+  return ['getnet', 'clover', 'manual'].includes(invoice?.source) ? 'Consumidor final' : '-'
 }
 
 export function statusColor(status) {

@@ -13,7 +13,7 @@ Internal ERP built to connect operational data that would otherwise remain split
 - **Sales and weighing:** CSV imports, daily sales, product trends, batch history and branch-level reporting.
 - **Banking and expenses:** bank-statement imports, expense classification, assignments and financial dashboards.
 - **Accounts receivable:** customer aliases, transaction history, partial payments, status calculation and statistics.
-- **Billing and collections:** invoice previews, account-debt invoicing, Getnet imports/webhooks, terminal-to-branch mapping and payments that require review.
+- **Billing and collections:** invoice previews, account-debt invoicing, Clover and Getnet CSV imports (one file per Clover merchant), Getnet webhook, terminal-to-branch mapping and payments that require review.
 - **Payroll:** employees, aliases, remuneration sources, bank-transfer matching, account deductions, monthly summaries and aguinaldo calculations.
 - **OCR voucher workflow:** image preparation, AI-assisted extraction, customer suggestions, human review and traceable import batches. Customer matching learns from every reviewed voucher (how a name was written and which account it ended in) and passes the most frequent customers to the OCR model; `python manage.py evaluate_vale_matching` replays the history to measure it.
 - **Multi-branch operation:** historical data backfill and branch-scoped queries across operational modules.
@@ -36,7 +36,7 @@ flowchart LR
     R --> A["Django REST API"]
     A --> P[("PostgreSQL")]
     A --> O["OCR provider"]
-    A --> G["Getnet imports / webhook"]
+    A --> G["Clover and Getnet imports / Getnet webhook"]
     A --> F["Fiscal provider boundary"]
     C["GitHub Actions"] --> T["Django tests + frontend build"]
     T --> D["Docker / Dokploy deployment"]

@@ -19,6 +19,7 @@ import {
 } from '@mui/material'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import FactCheckIcon from '@mui/icons-material/FactCheck'
+import { useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_BASE } from '../config'
 import useBranches from '../hooks/useBranches.js'
@@ -89,13 +90,14 @@ function TabLabel({ label, count, color = 'primary', hint }) {
 }
 
 export default function BillingPage() {
+  const location = useLocation()
   const { authFetch } = useAuth()
   const { branches, branchesError, reloadBranches } = useBranches(authFetch)
   const now = new Date()
   const [year, setYear] = useState(String(now.getFullYear()))
   const [month, setMonth] = useState(String(now.getMonth() + 1))
   const [terminalId, setTerminalId] = useState('')
-  const [tab, setTab] = useState(readStoredTab)
+  const [tab, setTab] = useState(() => (TABS.includes(location.state?.tab) ? location.state.tab : readStoredTab()))
   const [summary, setSummary] = useState(null)
   const [invoices, setInvoices] = useState([])
   const [payments, setPayments] = useState([])
@@ -227,8 +229,8 @@ export default function BillingPage() {
             </Select>
           </FormControl>
           <FormControl size="small" sx={{ minWidth: 190 }}>
-            <InputLabel id="billing-terminal">Terminal Getnet</InputLabel>
-            <Select labelId="billing-terminal" label="Terminal Getnet" value={terminalId} onChange={(event) => setTerminalId(event.target.value)}>
+            <InputLabel id="billing-terminal">Terminal</InputLabel>
+            <Select labelId="billing-terminal" label="Terminal" value={terminalId} onChange={(event) => setTerminalId(event.target.value)}>
               <MenuItem value="">Todas las terminales</MenuItem>
               {terminals.map((terminal) => (
                 <MenuItem key={terminal.id} value={String(terminal.id)}>

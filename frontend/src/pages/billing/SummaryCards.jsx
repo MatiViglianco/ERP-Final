@@ -31,7 +31,7 @@ function KpiCard({ icon, label, value, detail, loading, children }) {
 export default function SummaryCards({ summary, pendingCoupons, loading }) {
   const invoiced = Number(summary?.invoices?.authorized_total || 0)
   const collections = summary?.collections || {}
-  const posnet = Number(collections.getnet || 0)
+  const posnet = Number(collections.getnet || 0) + Number(collections.clover || 0)
   const banks = Number(collections.santander || 0) + Number(collections.bancon || 0)
   const pendingTotal = pendingCoupons.reduce((acc, item) => acc + Number(item.amount || 0), 0)
   const coverage = posnet > 0 ? Math.round((invoiced / posnet) * 100) : null
