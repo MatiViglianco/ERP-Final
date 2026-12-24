@@ -12,6 +12,7 @@ from rest_framework.response import Response
 from .arca_client import ArcaError
 from .arca_retry import retry_pending_invoices, verify_invoices_with_arca
 from .arca_services import arca_status
+from .clover_services import import_pos_csv
 from .getnet_services import GetnetImportError, import_getnet_csv, terminal_payload
 from .fiscal_services import (
     FiscalError,
@@ -448,6 +449,24 @@ def getnet_import(request):
     except GetnetImportError as exc:
         return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     return Response(result, status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def pos_import(request):
+    """Importa el CSV de Clover o de Getnet; el formato se detecta por los encabezados."""
+    uploaded_file = request.FILES.get('file')
+    if not uploaded_file:
+        return Response({'detail': 'Falta el archivo CSV del posnet'}, status=status.HTTP_400_BAD_REQUEST)
+    if uploaded_file.size > 20 * 1024 * 1024:
+        return Response({'detail': 'El archivo supera el limite de 20 MB'}, status=status.HTTP_400_BAD_REQUEST)
+    branch_id = _positive_int(request.data.get('branch_id'))
+    branch = get_object_or_404(Branch, pk=branch_id, active=True) if branch_id else None
+    try:
+        result = import_pos_csv(uploaded_file, default_branch=branch)
+    except GetnetImportError as exc:
+        return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(result)
 
 
 @api_view(['GET'])

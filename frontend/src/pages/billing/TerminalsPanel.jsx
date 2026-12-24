@@ -142,7 +142,7 @@ export default function TerminalsPanel({ terminals, branches, authFetch, onDone,
           Cada codigo POS se vincula a una sucursal y conserva esa asignacion en futuras importaciones. Sus cupones se
           facturan con el punto de venta de esa sucursal.
         </Typography>
-        <Table size="small" aria-label="Terminales Getnet">
+        <Table size="small" aria-label="Terminales de posnet">
           <TableHead>
             <TableRow>
               <TableCell>Terminal</TableCell>
@@ -182,7 +182,7 @@ export default function TerminalsPanel({ terminals, branches, authFetch, onDone,
               <TableRow>
                 <TableCell colSpan={4}>
                   <Box sx={{ py: 4, textAlign: 'center' }}>
-                    <Typography color="text.secondary">Todavia no se importaron terminales Getnet.</Typography>
+                    <Typography color="text.secondary">Todavia no se importaron terminales.</Typography>
                   </Box>
                 </TableCell>
               </TableRow>

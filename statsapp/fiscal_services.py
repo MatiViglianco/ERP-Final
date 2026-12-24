@@ -633,18 +633,25 @@ def finalize_credit_note(credit_note, reason=''):
     return original
 
 
+POS_PAYMENT_SOURCES = (Payment.Source.GETNET, Payment.Source.CLOVER)
 GETNET_INVOICEABLE_PAYMENT_STATUSES = (Payment.Status.APPROVED, Payment.Status.RECONCILED)
 GETNET_RETRYABLE_INVOICE_STATUSES = (Invoice.Status.DRAFT, Invoice.Status.ERROR, Invoice.Status.REJECTED)
 SUPPORTED_VAT_RATES = (Decimal('10.5'), Decimal('21'))
 
 
+def coupon_meta(payment):
+    """Datos del cupon guardados al importar el CSV de Getnet o de Clover."""
+    meta = payment.meta or {}
+    return meta.get('clover_csv') or meta.get('getnet_csv') or {}
+
+
 def getnet_invoiceable_payments(start_date, end_date, terminal_id=None, branch_id=None):
-    """Cupones Getnet cobrados que todavia no tienen factura autorizada."""
+    """Cupones de posnet (Getnet o Clover) cobrados que todavia no tienen factura autorizada."""
     queryset = (
         Payment.objects
         .select_related('terminal', 'branch', 'invoice')
         .filter(
-            source=Payment.Source.GETNET,
+            source__in=POS_PAYMENT_SOURCES,
             status__in=GETNET_INVOICEABLE_PAYMENT_STATUSES,
             amount__gt=0,
             date__gte=start_date,
@@ -663,14 +670,14 @@ def getnet_chronological_key(payment):
     """Orden de la operacion mas vieja a la mas nueva.
 
     Usa la hora de operacion del CSV; los cupones importados antes de guardarla
-    se ordenan por numero de cupon, que Getnet asigna en forma creciente.
+    se ordenan por numero de cupon, que el posnet asigna en forma creciente.
     """
-    getnet = (payment.meta or {}).get('getnet_csv') or {}
-    coupon = str(getnet.get('coupon_number') or '').strip()
+    data = coupon_meta(payment)
+    coupon = str(data.get('coupon_number') or '').strip()
     coupon_number = int(coupon) if coupon.isdigit() else None
     return (
         payment.date,
-        getnet.get('operated_at') or '',
+        data.get('operated_at') or '',
         coupon_number is None,
         coupon_number or 0,
         payment.created_at,
@@ -679,15 +686,15 @@ def getnet_chronological_key(payment):
 
 
 def getnet_candidate_payload(payment):
-    getnet = (payment.meta or {}).get('getnet_csv') or {}
+    data = coupon_meta(payment)
     invoice = payment.invoice
     return {
         **payment_payload(payment),
-        'operated_at': getnet.get('operated_at') or None,
-        'brand': getnet.get('brand', ''),
-        'card_last_four': getnet.get('card_last_four', ''),
-        'coupon_number': getnet.get('coupon_number', ''),
-        'transaction_type': getnet.get('transaction_type', ''),
+        'operated_at': data.get('operated_at') or None,
+        'brand': data.get('brand', ''),
+        'card_last_four': data.get('card_last_four', ''),
+        'coupon_number': data.get('coupon_number', ''),
+        'transaction_type': data.get('transaction_type', ''),
         'invoice_status': invoice.status if invoice else None,
         'invoice_error': invoice.error_message if invoice else '',
     }
@@ -706,14 +713,14 @@ def parse_vat_rate(value):
 
 
 def _getnet_line_description(payment):
-    getnet = (payment.meta or {}).get('getnet_csv') or {}
-    parts = ['Venta con tarjeta']
-    if getnet.get('brand'):
-        parts.append(getnet['brand'])
+    data = coupon_meta(payment)
+    parts = ['Venta con QR' if 'qr' in str(data.get('tender') or '').lower() else 'Venta con tarjeta']
+    if data.get('brand'):
+        parts.append(data['brand'])
     if payment.terminal:
         parts.append(f'terminal {payment.terminal.code}')
-    if getnet.get('coupon_number'):
-        parts.append(f'cupon {getnet["coupon_number"]}')
+    if data.get('coupon_number'):
+        parts.append(f'cupon {data["coupon_number"]}')
     return ' - '.join(parts)[:255]
 
 
@@ -755,8 +762,8 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
             .select_related('terminal', 'branch', 'invoice')
             .get(pk=payment_id)
         )
-        if payment.source != Payment.Source.GETNET:
-            raise FiscalError('El cobro no es un cupon Getnet')
+        if payment.source not in POS_PAYMENT_SOURCES:
+            raise FiscalError('El cobro no es un cupon de posnet')
         if payment.status not in GETNET_INVOICEABLE_PAYMENT_STATUSES or payment.amount <= Decimal('0'):
             raise FiscalError('El cupon no esta aprobado o no tiene importe a facturar')
         invoice = payment.invoice
@@ -785,7 +792,7 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
 
         invoice = Invoice.objects.create(
             branch=payment.branch,
-            source=Invoice.Source.GETNET,
+            source=Invoice.Source.CLOVER if payment.source == Payment.Source.CLOVER else Invoice.Source.GETNET,
             status=Invoice.Status.DRAFT,
             issue_date=requested or timezone.localdate(),
             point_of_sale=point_of_sale,
@@ -794,7 +801,7 @@ def _getnet_invoice_for_payment(payment_id, vat_rate, created_by, date_mode='tod
             net_amount=payment.amount,
             external_reference=payment.external_id[:128],
             # Un cupon puede volver a facturarse si su factura anterior se anulo.
-            idempotency_key=f'getnet-invoice:{payment.id}:{uuid4().hex[:12]}',
+            idempotency_key=f'{payment.source}-invoice:{payment.id}:{uuid4().hex[:12]}',
             meta=request_date({
                 'created_by': getattr(created_by, 'username', '') if created_by else '',
                 'payment_id': str(payment.id),
@@ -1092,16 +1099,16 @@ def billing_summary(start_date, end_date, getnet_terminal_id=None):
         date__lte=end_date,
         status__in=[Payment.Status.APPROVED, Payment.Status.RECONCILED],
     )
-    getnet_payments = payments.filter(source=Payment.Source.GETNET)
-    pending_getnet = Payment.objects.filter(
-        source=Payment.Source.GETNET,
+    pos_payments = payments.filter(source__in=POS_PAYMENT_SOURCES)
+    pending_pos = Payment.objects.filter(
+        source__in=POS_PAYMENT_SOURCES,
         date__gte=start_date,
         date__lte=end_date,
         status__in=[Payment.Status.PENDING, Payment.Status.NEEDS_REVIEW],
     )
     if getnet_terminal_id:
-        getnet_payments = getnet_payments.filter(terminal_id=getnet_terminal_id)
-        pending_getnet = pending_getnet.filter(terminal_id=getnet_terminal_id)
+        pos_payments = pos_payments.filter(terminal_id=getnet_terminal_id)
+        pending_pos = pending_pos.filter(terminal_id=getnet_terminal_id)
     bank_income = BankTransaction.objects.filter(
         date__gte=start_date,
         date__lte=end_date,
@@ -1123,11 +1130,10 @@ def billing_summary(start_date, end_date, getnet_terminal_id=None):
     bank_totals = {row['batch__bank']: float(row['total'] or 0) for row in bank_transfer_income}
     getnet_bank_totals = {row['batch__bank']: float(row['total'] or 0) for row in getnet_bank_income}
     payment_totals = {}
-    for row in payments.exclude(source=Payment.Source.GETNET).values('source').annotate(total=Sum('amount')):
-        payment_totals[row['source']] = float(row['total'] or 0)
-    payment_totals[Payment.Source.GETNET] = float(
-        getnet_payments.aggregate(total=Sum('amount')).get('total') or 0
-    )
+    # El filtro por terminal alcanza solo a los cobros con posnet.
+    for queryset in (payments.exclude(source__in=POS_PAYMENT_SOURCES), pos_payments):
+        for row in queryset.order_by().values('source').annotate(total=Sum('amount')):
+            payment_totals[row['source']] = float(row['total'] or 0)
 
     account_debt = AccountClient.objects.aggregate(total=Sum('total_debt')).get('total') or Decimal('0')
     return {
@@ -1145,6 +1151,7 @@ def billing_summary(start_date, end_date, getnet_terminal_id=None):
         },
         'collections': {
             'getnet': payment_totals.get(Payment.Source.GETNET, 0.0),
+            'clover': payment_totals.get(Payment.Source.CLOVER, 0.0),
             'santander': bank_totals.get('santander', 0.0) + payment_totals.get(Payment.Source.SANTANDER, 0.0),
             'bancon': bank_totals.get('bancon', 0.0) + payment_totals.get(Payment.Source.BANCON, 0.0),
             'cash': payment_totals.get(Payment.Source.CASH, 0.0),
@@ -1152,8 +1159,8 @@ def billing_summary(start_date, end_date, getnet_terminal_id=None):
         },
         'getnet': {
             'terminal_id': getnet_terminal_id,
-            'pending_total': float(pending_getnet.aggregate(total=Sum('amount')).get('total') or 0),
-            'pending_count': pending_getnet.count(),
+            'pending_total': float(pending_pos.aggregate(total=Sum('amount')).get('total') or 0),
+            'pending_count': pending_pos.count(),
             'bank_settled_total': sum(getnet_bank_totals.values()),
             'bank_settled_by_bank': getnet_bank_totals,
         },

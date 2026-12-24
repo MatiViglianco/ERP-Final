@@ -87,6 +87,35 @@ def _payment_status(provider_status):
     return Payment.Status.NEEDS_REVIEW
 
 
+# Una misma venta puede venir dos veces si su liquidacion se rechazo y despues se liquido.
+SALE_FIELDS = (
+    'Fecha de Operación', 'Tipo de Transacción', 'Código del POS', 'Monto Bruto Transacción', 'Nro de Cupón', 'Cód. Aut.',
+)
+STATUS_PRIORITY = {
+    Payment.Status.RECONCILED: 4,
+    Payment.Status.APPROVED: 3,
+    Payment.Status.PENDING: 2,
+    Payment.Status.NEEDS_REVIEW: 1,
+    Payment.Status.REJECTED: 0,
+}
+
+
+def _merge_settlement_attempts(rows):
+    """Deja una fila por venta, la de estado mas avanzado. Si las filas no son la misma venta, falla."""
+    merged = {}
+    for row in rows:
+        transaction_id = str(row.get('Cód. de Transacción') or '').strip()
+        previous = merged.get(transaction_id)
+        if previous is None:
+            merged[transaction_id] = row
+            continue
+        if any(str(row.get(field) or '') != str(previous.get(field) or '') for field in SALE_FIELDS):
+            raise GetnetImportError(f'El CSV contiene el Cód. de Transacción {transaction_id} en ventas distintas')
+        if STATUS_PRIORITY[_payment_status(row.get('Estado'))] > STATUS_PRIORITY[_payment_status(previous.get('Estado'))]:
+            merged[transaction_id] = row
+    return list(merged.values())
+
+
 def _signed_amount(row):
     amount = abs(_parse_decimal(row.get('Monto Bruto Transacción'), 'Monto Bruto Transacción'))
     transaction_type = _normalize(row.get('Tipo de Transacción'))
@@ -157,7 +186,6 @@ def import_getnet_csv(uploaded_file, default_branch=None):
     if len(rows) > 50000:
         raise GetnetImportError('El CSV Getnet supera el limite de 50.000 transacciones')
 
-    transaction_ids = []
     terminal_codes = set()
     for row_number, row in enumerate(rows, start=2):
         transaction_id = str(row.get('Cód. de Transacción') or '').strip()
@@ -166,11 +194,9 @@ def import_getnet_csv(uploaded_file, default_branch=None):
             raise GetnetImportError(f'Fila {row_number}: falta Cód. de Transacción')
         if not terminal_code:
             raise GetnetImportError(f'Fila {row_number}: falta Código del POS')
-        transaction_ids.append(transaction_id)
         terminal_codes.add(terminal_code)
 
-    if len(transaction_ids) != len(set(transaction_ids)):
-        raise GetnetImportError('El CSV contiene Cód. de Transacción duplicados')
+    rows = _merge_settlement_attempts(rows)
     if default_branch and len(terminal_codes) != 1:
         raise GetnetImportError('El archivo contiene varias terminales; asigna cada una desde Facturacion')
 

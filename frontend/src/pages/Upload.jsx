@@ -4,11 +4,35 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext.jsx'
 import { API_BASE } from '../config'
 import useBranches from '../hooks/useBranches.js'
+import { formatMoney } from './billing/format.js'
 
 const API_UPLOAD = `${API_BASE}/upload/`
 const API_BANK_UPLOAD = `${API_BASE}/bank/upload/`
 const API_ACCOUNT_UPLOAD = `${API_BASE}/accounts/upload/`
-const API_GETNET_UPLOAD = `${API_BASE}/billing/getnet/import/`
+const API_POS_UPLOAD = `${API_BASE}/billing/pos/import/`
+
+function PosImportResult({ name, data, error, onAssign }) {
+  if (error) return <Alert severity="error">{name}: {error}</Alert>
+  const unassigned = data.unassigned_terminals || []
+  const refunded = data.refunded_after_invoice || []
+  return (
+    <Alert
+      severity={unassigned.length || refunded.length ? 'warning' : 'success'}
+      action={unassigned.length ? <Button color="inherit" size="small" onClick={onAssign}>Asignar local</Button> : null}
+    >
+      {data.provider === 'clover' ? 'Clover' : 'Getnet'}: {data.created} nuevos, {data.updated} actualizados.
+      {data.terminals.map((terminal) => (
+        <div key={terminal.id}>
+          {terminal.code} · {terminal.branch?.name || 'sin sucursal'}: {terminal.rows} cobros por {formatMoney(terminal.gross_total)}
+        </div>
+      ))}
+      {unassigned.length > 0 && <div>Elegi el local de la terminal nueva para poder facturar sus cobros.</div>}
+      {refunded.length > 0 && (
+        <div>Con devolucion y ya facturados, hace la nota de credito: {refunded.join(', ')}</div>
+      )}
+    </Alert>
+  )
+}
 
 export default function UploadPage() {
   const today = useMemo(() => new Date().toISOString().split('T')[0], [])
@@ -25,11 +49,10 @@ export default function UploadPage() {
   const [bankError, setBankError] = useState('')
   const [bankResult, setBankResult] = useState(null)
 
-  const [getnetFile, setGetnetFile] = useState(null)
-  const [getnetBranchId, setGetnetBranchId] = useState('')
-  const [getnetLoading, setGetnetLoading] = useState(false)
-  const [getnetError, setGetnetError] = useState('')
-  const [getnetResult, setGetnetResult] = useState(null)
+  const [posFiles, setPosFiles] = useState([])
+  const [posLoading, setPosLoading] = useState(false)
+  const [posError, setPosError] = useState('')
+  const [posResults, setPosResults] = useState([])
 
   const [accountFile, setAccountFile] = useState(null)
   const [accountLoading, setAccountLoading] = useState(false)
@@ -162,29 +185,31 @@ export default function UploadPage() {
     submitBankUpload()
   }
 
-  const submitGetnetUpload = async (event) => {
+  // Cada comercio de Clover exporta su propio archivo: se suben juntos y se informan por separado.
+  const submitPosUpload = async (event) => {
     event.preventDefault()
-    setGetnetError('')
-    setGetnetResult(null)
-    if (!getnetFile) {
-      setGetnetError('Selecciona el CSV descargado desde Mis transacciones de Getnet')
+    setPosError('')
+    setPosResults([])
+    if (!posFiles.length) {
+      setPosError('Selecciona los CSV exportados desde el portal de Clover')
       return
     }
-    const form = new FormData()
-    form.append('file', getnetFile)
-    if (getnetBranchId) form.append('branch_id', getnetBranchId)
-
-    setGetnetLoading(true)
-    try {
-      const resp = await authFetch(API_GETNET_UPLOAD, { method: 'POST', body: form })
-      const data = await resp.json().catch(() => ({}))
-      if (!resp.ok) throw new Error(data?.detail || 'No se pudo importar el CSV de Getnet')
-      setGetnetResult(data)
-    } catch (err) {
-      setGetnetError(err.message)
-    } finally {
-      setGetnetLoading(false)
+    setPosLoading(true)
+    const results = []
+    for (const posFile of posFiles) {
+      try {
+        const form = new FormData()
+        form.append('file', posFile)
+        const resp = await authFetch(API_POS_UPLOAD, { method: 'POST', body: form })
+        const data = await resp.json().catch(() => ({}))
+        if (!resp.ok) throw new Error(data?.detail || 'No se pudo importar el archivo')
+        results.push({ name: posFile.name, data })
+      } catch (err) {
+        results.push({ name: posFile.name, error: err.message })
+      }
     }
+    setPosResults(results)
+    setPosLoading(false)
   }
 
   const submitAccountUpload = async () => {
@@ -249,46 +274,36 @@ export default function UploadPage() {
 
         <Card>
           <CardContent>
-            <Typography variant="h6" gutterBottom>Transacciones Getnet (CSV)</Typography>
-            <Box component="form" onSubmit={submitGetnetUpload} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <FormControl fullWidth>
-                <InputLabel id="getnet-branch-select">Sucursal</InputLabel>
-                <Select
-                  labelId="getnet-branch-select"
-                  label="Sucursal"
-                  value={getnetBranchId}
-                  onChange={(event) => setGetnetBranchId(event.target.value)}
-                >
-                  <MenuItem value="">Detectar sin asignar</MenuItem>
-                  {branches.map((branch) => (
-                    <MenuItem key={branch.id} value={String(branch.id)}>{branch.name}</MenuItem>
-                  ))}
-                </Select>
-              </FormControl>
+            <Typography variant="h6" gutterBottom>Cobros con posnet (Clover o Getnet)</Typography>
+            <Box component="form" onSubmit={submitPosUpload} sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
               <Typography variant="body2" color="text.secondary">
-                Usa el archivo descargado desde Reportes, Mis transacciones. Las reimportaciones actualizan estados sin duplicar cobros.
+                En Clover: Actividad de ventas, Transacciones, elegi las fechas y 900 resultados por pagina, y toca Exportar
+                pagos desde esta pagina. Hacelo en cada comercio y subi los dos archivos juntos: el local se reconoce por la
+                terminal. Volver a subir un archivo actualiza los cobros sin duplicarlos.
               </Typography>
               <input
-                data-testid="getnet-csv-input"
+                data-testid="pos-csv-input"
                 type="file"
+                multiple
                 accept=".csv,text/csv"
-                onChange={(event) => setGetnetFile(event.target.files?.[0] || null)}
+                onChange={(event) => { setPosFiles(Array.from(event.target.files || [])); setPosResults([]) }}
               />
               <Box>
-                <Button type="submit" variant="contained" disabled={getnetLoading}>
-                  {getnetLoading ? 'Procesando...' : 'Subir transacciones Getnet'}
+                <Button type="submit" variant="contained" disabled={posLoading}>
+                  {posLoading ? 'Procesando...' : 'Subir cobros'}
                 </Button>
               </Box>
-              {getnetLoading && <LinearProgress />}
-              {getnetError && <Alert severity="error">{getnetError}</Alert>}
-              {getnetResult && (
-                <Alert severity={getnetResult.unassigned_terminals?.length ? 'warning' : 'success'}>
-                  Importacion Getnet completada: {getnetResult.created} nuevas, {getnetResult.updated} actualizadas.
-                  {getnetResult.unassigned_terminals?.length
-                    ? ` Terminales sin sucursal: ${getnetResult.unassigned_terminals.map((terminal) => terminal.code).join(', ')}.`
-                    : ''}
-                </Alert>
-              )}
+              {posLoading && <LinearProgress />}
+              {posError && <Alert severity="error">{posError}</Alert>}
+              {posResults.map(({ name, data, error: fileError }) => (
+                <PosImportResult
+                  key={name}
+                  name={name}
+                  data={data}
+                  error={fileError}
+                  onAssign={() => navigate('/facturacion', { state: { tab: 'terminales' } })}
+                />
+              ))}
             </Box>
           </CardContent>
         </Card>

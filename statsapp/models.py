@@ -594,6 +594,7 @@ class Invoice(models.Model):
     class Source(models.TextChoices):
         ACCOUNT = 'account', 'Cuenta corriente'
         GETNET = 'getnet', 'Getnet'
+        CLOVER = 'clover', 'Clover'
         MANUAL = 'manual', 'Manual'
 
     class Status(models.TextChoices):
@@ -695,6 +696,8 @@ class InvoiceAccountTransaction(models.Model):
 
 
 class GetnetTerminal(models.Model):
+    """Terminal de posnet, de Getnet o de Clover (el nombre quedo de cuando solo habia Getnet)."""
+
     code = models.CharField(max_length=32, unique=True)
     branch = models.ForeignKey(
         Branch,
@@ -724,6 +727,7 @@ class GetnetTerminal(models.Model):
 class Payment(models.Model):
     class Source(models.TextChoices):
         GETNET = 'getnet', 'Getnet'
+        CLOVER = 'clover', 'Clover'
         SANTANDER = 'santander', 'Santander'
         BANCON = 'bancon', 'Bancor'
         CASH = 'cash', 'Efectivo'

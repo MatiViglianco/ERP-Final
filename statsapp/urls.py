@@ -68,6 +68,7 @@ from .fiscal_views import (
     invoices_list,
     manual_invoices_create,
     payments_list,
+    pos_import,
 )
 from .salary_views import (
     employee_detail,
@@ -131,6 +132,7 @@ urlpatterns = [
     path('billing/clients/<uuid:pk>/invoice-plan/', client_invoice_plan_view, name='billing_client_invoice_plan'),
     path('billing/clients/<uuid:pk>/invoices/', client_invoice_create_view, name='billing_client_invoice_create'),
     path('billing/payments/', payments_list, name='billing_payments'),
+    path('billing/pos/import/', pos_import, name='billing_pos_import'),
     path('billing/getnet/import/', getnet_import, name='billing_getnet_import'),
     path('billing/getnet/terminals/', getnet_terminals, name='billing_getnet_terminals'),
     path('billing/getnet/terminals/<int:pk>/', getnet_terminal_detail, name='billing_getnet_terminal_detail'),
